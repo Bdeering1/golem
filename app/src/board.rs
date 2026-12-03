@@ -182,15 +182,15 @@ impl Action {
         }
     }
 
-    /// The `golem` subcommand that performs this action, where there is one.
-    pub fn command(self) -> &'static str {
+    /// The `golem` arguments, before the task ID, that perform this action, where there are any.
+    pub fn command(self) -> &'static [&'static str] {
         match self {
-            Action::Pickup => "pickup",
-            Action::Retry => "retry",
-            Action::RerunGate => "continue",
-            Action::Close | Action::CloseAll => "close",
-            Action::Cancel | Action::Dismiss => "cancel",
-            Action::Watch | Action::OpenPullRequest | Action::Copy => "",
+            Action::Pickup => &["pickup"],
+            Action::Retry => &["retry", "--now"],
+            Action::RerunGate => &["continue"],
+            Action::Close | Action::CloseAll => &["close"],
+            Action::Cancel | Action::Dismiss => &["cancel"],
+            Action::Watch | Action::OpenPullRequest | Action::Copy => &[],
         }
     }
 

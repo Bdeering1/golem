@@ -3309,7 +3309,7 @@ def run_action(
         flash(state, f"Rechecking the gate for {task_display_name(snapshot.tasks, row.task_id)}")
         return
     if action == ACTION_RETRY:
-        returncode, output = run_captured([*GOLEM_COMMAND, action, row.task_id])
+        returncode, output = run_captured([*GOLEM_COMMAND, action, "--now", row.task_id])
         report = output.removeprefix(GOLEM_PREFIX)
         flash(state, report[:1].upper() + report[1:])
         return
