@@ -4,9 +4,9 @@ import os
 import subprocess
 import sys
 import time
+import unittest.mock
 from datetime import date, datetime, timedelta
 from pathlib import Path
-from unittest.mock import Mock
 
 import pexpect
 import pyte
@@ -712,7 +712,7 @@ def test_retry_action_runs_the_task_now_during_a_usage_window(
     state = board.BoardState()
 
     board.run_action(
-        Mock(),
+        unittest.mock.Mock(),
         state,
         board.board_snapshot(support.read_tasks(ledger_path), NOW),
         board.ACTION_RETRY,

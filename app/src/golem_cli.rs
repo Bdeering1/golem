@@ -350,8 +350,8 @@ mod tests {
             config_error: None,
         };
         golem.run(Action::Retry.command(), "a1b");
-        let arguments = std::fs::read_to_string(&arguments_path).unwrap();
+        let arguments = std::fs::read_to_string(&arguments_path);
         std::fs::remove_dir_all(&directory).unwrap();
-        assert_eq!(arguments, "retry --now a1b\n");
+        assert_eq!(arguments.unwrap(), "retry --now a1b\n");
     }
 }
