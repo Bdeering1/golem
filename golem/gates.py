@@ -4,7 +4,7 @@ from datetime import UTC, datetime
 from typing import cast
 
 from golem import chains, launch_agent, ledger, locks, notifications, spawn, thread_settling
-from golem.backends import claude_hooks, registry
+from golem.backends import claude_hooks, registry, t3
 
 GATE_TIMEOUT_SECONDS = 300
 HOOK_GATE_TIMEOUT_SECONDS = 20
@@ -63,6 +63,11 @@ def run_pending_gate(task_id: str) -> None:
 
 def continue_task(task_id: str, *, is_forced: bool) -> int:
     task = ledger.existing_task(ledger.load_tasks(), task_id)
+    if t3.is_waiting_for_answer(task):
+        raise SystemExit(
+            f"golem: task is waiting for an answer in T3 Code; golem finishes it after you answer: "
+            f"{task_id}"
+        )
     if "gate_stop_reason" not in task or task["status"] != ledger.STATUS_BLOCKED:
         raise SystemExit(f"golem: task is not stopped at a gate: {task_id}")
     if not is_forced:
@@ -132,7 +137,7 @@ def hook_stop() -> int:
         return 0
     task = tasks[task_id]
     next_ids = chains.waiting_dependent_ids(tasks, task_id)
-    if "gate_stop_reason" not in task or not next_ids:
+    if "gate_stop_reason" not in task or not next_ids or t3.is_waiting_for_answer(task):
         return 0
     directory_lock_file = locks.acquire_task_directory_lock(task)
     if directory_lock_file is None:
