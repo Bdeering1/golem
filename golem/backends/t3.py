@@ -292,6 +292,26 @@ class ThreadWatcher:
             )
 
 
+def task_thread_watcher(
+    task_id: str,
+    task: ledger.Task,
+    thread_id: str,
+    origin: str,
+    token: str,
+    record_progress: Callable[[str], None],
+) -> ThreadWatcher:
+    return ThreadWatcher(
+        task_id,
+        task["session_id"],
+        thread_id,
+        origin,
+        record_progress,
+        native_session_id=task.get("native_session_id"),
+        token=token,
+        token_issued_at=time.monotonic(),
+    )
+
+
 def send_message(
     task: ledger.Task,
     thread_id: str,
@@ -549,16 +569,7 @@ def run(
             return failed_outcome(
                 f"golem: T3 Code {t3_code.version()} could not run thread {thread_id}: {error}"
             )
-        watcher = ThreadWatcher(
-            task_id,
-            session_id,
-            thread_id,
-            origin,
-            record_progress,
-            native_session_id=task.get("native_session_id"),
-            token=token,
-            token_issued_at=time.monotonic(),
-        )
+        watcher = task_thread_watcher(task_id, task, thread_id, origin, token, record_progress)
         watcher.skip_previous_items()
         returncode, stdout, stderr = send_message(task, thread_id, watcher, lock_file_descriptors)
         output = send_output(stdout)
@@ -601,16 +612,7 @@ def watch_waiting_thread(task_id: str, task: ledger.Task) -> common.RunOutcome |
         else None
     )
     with progress_log.progress_writer(session_id) as record_progress:
-        watcher = ThreadWatcher(
-            task_id,
-            session_id,
-            thread_id,
-            origin,
-            record_progress,
-            native_session_id=task.get("native_session_id"),
-            token=token,
-            token_issued_at=time.monotonic(),
-        )
+        watcher = task_thread_watcher(task_id, task, thread_id, origin, token, record_progress)
         if progress_recorded_at is not None:
             watcher.skip_previous_items(progress_recorded_at)
         projection = watcher.poll()

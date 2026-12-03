@@ -145,7 +145,7 @@ def follow_ups(t3_server, monkeypatch):
     sleep_count = 0
 
     def bounded_sleep(seconds: float) -> None:
-        if seconds != t3.PROJECTION_POLL_SECONDS:
+        if seconds not in {t3.PROJECTION_POLL_SECONDS, t3.ANSWER_POLL_SECONDS}:
             return
         nonlocal sleep_count
         sleep_count += 1
@@ -314,18 +314,21 @@ def test_question_answered_before_run_completes_finishes_task_and_starts_follow_
 ):
     write_send_result(t3_server, t3.EXIT_WAITING_FOR_ANSWER, reply=QUESTION)
     follow_ups[:] = [question_projection()]
+    (t3_server.home / "thread-present").touch()
     cli.main(
         [
-            *["run", support.PARENT_PROMPT, "--backend", "t3", "--now"],
+            *["run", support.PARENT_PROMPT, "--backend", "t3", "--now", "--auto-pickup"],
             *["--then", support.CHILD_PROMPT],
         ]
     )
     sleeps = []
+    blocked_open_args = []
 
     def answer_question() -> None:
         parent = support.read_task(ledger_path, support.PARENT_ID)
         sleeps.append((parent["status"], parent.get("gate_stop_reason")))
         if parent["status"] == ledger.STATUS_BLOCKED:
+            blocked_open_args.append(fake_commands["open-args"].read_text(encoding="utf-8"))
             write_send_result(t3_server, 0, reply=T3_REPLY)
             follow_ups[:] = ANSWERED_PROJECTIONS
 
@@ -338,6 +341,7 @@ def test_question_answered_before_run_completes_finishes_task_and_starts_follow_
     assert [f"golem: {support.PARENT_ID} blocked", t3.WAITING_FOR_ANSWER_REASON] in [
         call[-2:] for call in support.logged_osascript_calls(fake_commands)
     ]
+    assert t3_support.thread_link(t3.conversation_id(parent)) in blocked_open_args[0]
     assert parent["status"] == ledger.STATUS_FINISHED
     assert parent["result"] == ANSWERED_REPLY
     assert "gate_stop_reason" not in parent
@@ -390,12 +394,11 @@ def test_cancel_while_question_pending_stops_watch(t3_server, follow_ups, ledger
     write_send_result(t3_server, t3.EXIT_WAITING_FOR_ANSWER, reply=QUESTION)
     follow_ups[:] = [question_projection()]
 
-    def cancel_then_answer() -> None:
+    def cancel_when_blocked() -> None:
         if support.read_task(ledger_path)["status"] == ledger.STATUS_BLOCKED:
             assert cli.main(["cancel", support.TASK_ID]) == 0
-            follow_ups[:] = ANSWERED_PROJECTIONS
 
-    act_after_each_poll(monkeypatch, cancel_then_answer)
+    act_after_each_poll(monkeypatch, cancel_when_blocked)
 
     task = run_t3_task(ledger_path)
 
