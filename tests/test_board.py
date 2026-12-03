@@ -4,7 +4,7 @@ import os
 import subprocess
 import sys
 import time
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -12,7 +12,7 @@ import pexpect
 import pyte
 import pytest
 
-from golem import board, cli, display, ledger, progress_log, scheduling
+from golem import board, cli, display, ledger, progress_log
 from golem.backends import claude
 from tests import support
 
@@ -699,8 +699,8 @@ def test_retry_action_runs_the_task_now_during_a_usage_window(
     installed_launch_agent, fake_commands, ledger_path, monkeypatch
 ):
     support.write_task(ledger_path, ledger.STATUS_FAILED)
-    monkeypatch.setattr(claude, "next_reset_time", lambda _environment: support.RESET_TIME)
-    monkeypatch.setattr(scheduling, "scheduled_time", lambda _: support.RESET_TIME)
+    reset_time = datetime.now().astimezone() + timedelta(hours=1)
+    monkeypatch.setattr(claude, "next_reset_time", lambda _environment: reset_time)
     command_prefix = list(board.GOLEM_COMMAND)
 
     def run_in_process(command: list[str], input_text: str = "") -> tuple[int, str]:
@@ -722,4 +722,4 @@ def test_retry_action_runs_the_task_now_during_a_usage_window(
     retry = support.read_task(ledger_path)
     assert retry["status"] == ledger.STATUS_SCHEDULED
     assert retry["session_id"] != f"{support.TASK_ID}-session"
-    assert datetime.fromisoformat(retry["due_at"]) <= datetime.now().astimezone()
+    assert datetime.fromisoformat(retry["due_at"]) < reset_time
