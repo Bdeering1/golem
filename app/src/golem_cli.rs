@@ -337,15 +337,21 @@ mod tests {
     fn retry_runs_the_task_now() {
         let directory =
             std::env::temp_dir().join(format!("golem-app-retry-{}", std::process::id()));
-        let fake_golem = executable_script(&directory, "golem", "#!/bin/sh\necho \"$@\"\n");
+        let arguments_path = directory.join("arguments");
+        let fake_golem = executable_script(
+            &directory,
+            "golem",
+            &format!("#!/bin/sh\necho \"$@\" > '{}'\n", arguments_path.display()),
+        );
         let golem = Golem {
             executable: Some(fake_golem),
             path_variable: "/usr/bin:/bin".to_string(),
             terminal_app: DEFAULT_TERMINAL.to_string(),
             config_error: None,
         };
-        let outcome = golem.run(Action::Retry.command(), "a1b");
+        golem.run(Action::Retry.command(), "a1b");
+        let arguments = std::fs::read_to_string(&arguments_path).unwrap();
         std::fs::remove_dir_all(&directory).unwrap();
-        assert_eq!(outcome.message, "Retry --now a1b");
+        assert_eq!(arguments, "retry --now a1b\n");
     }
 }

@@ -719,5 +719,7 @@ def test_retry_action_runs_the_task_now_during_a_usage_window(
         row,
     )
 
-    due_at = datetime.fromisoformat(support.read_task(ledger_path)["due_at"])
-    assert due_at <= datetime.now().astimezone()
+    retry = support.read_task(ledger_path)
+    assert retry["status"] == ledger.STATUS_SCHEDULED
+    assert retry["session_id"] != f"{support.TASK_ID}-session"
+    assert datetime.fromisoformat(retry["due_at"]) <= datetime.now().astimezone()
