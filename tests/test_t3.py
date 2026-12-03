@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from golem import cli, launch_agent, ledger, progress_log, spawn, t3_code
+from golem import cli, launch_agent, ledger, locks, progress_log, spawn, t3_code
 from golem.backends import claude, common, t3
 from tests import support, t3_support
 
@@ -407,6 +407,26 @@ def test_cancel_while_question_pending_stops_watch(t3_server, follow_ups, ledger
     task = run_t3_task(ledger_path)
 
     assert task["status"] == ledger.STATUS_CANCELLED
+
+
+def test_unreadable_thread_while_question_pending_stops_watch(
+    t3_server, follow_ups, ledger_path, monkeypatch
+):
+    write_send_result(t3_server, t3.EXIT_WAITING_FOR_ANSWER, reply=QUESTION)
+    follow_ups[:] = [question_projection()]
+
+    def lose_thread_when_blocked() -> None:
+        if support.read_task(ledger_path)["status"] == ledger.STATUS_BLOCKED:
+            follow_ups[:] = [t3_code.T3CodeError("thread not found")]
+
+    act_after_each_poll(monkeypatch, lose_thread_when_blocked)
+
+    task = run_t3_task(ledger_path)
+
+    assert task["gate_stop_reason"] == t3.WAITING_FOR_ANSWER_REASON
+    directory_lock_file = locks.acquire_task_directory_lock(task)
+    assert directory_lock_file is not None
+    locks.release_lock(directory_lock_file)
 
 
 def test_usage_limit_resumes_same_thread_at_reported_reset(t3_server, ledger_path, monkeypatch):

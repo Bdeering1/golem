@@ -357,6 +357,8 @@ def resume_waiting_task(task_id: str, session_id: str) -> int:
             gates.run_pending_gate(task_id)
         finally:
             locks.release_lock(directory_lock_file)
+        if t3.is_session_waiting_for_answer(ledger.load_tasks(), task_id, session_id):
+            return returncode
         settle_and_drain_dependents(task_id, session_id)
         return returncode
     finally:
