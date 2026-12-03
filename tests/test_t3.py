@@ -351,28 +351,32 @@ def test_question_answered_before_run_completes_finishes_task_and_starts_follow_
     assert ANSWERED_REPLY in progress
 
 
-@pytest.mark.parametrize("is_t3_running", [True, False], ids=["t3-running", "t3-quit"])
 def test_launch_agent_resumes_lost_watch_on_waiting_task(
-    server, installed_launch_agent, ledger_path, monkeypatch, is_t3_running
+    server, installed_launch_agent, ledger_path, monkeypatch
 ):
     write_waiting_task(ledger_path)
-    session_id = support.read_task(ledger_path)["session_id"]
-    progress_path = progress_log.progress_path(session_id)
+    progress_path = progress_log.progress_path(support.read_task(ledger_path)["session_id"])
     progress_path.parent.mkdir(parents=True, exist_ok=True)
     progress_path.write_text(f"{QUESTION}\n", encoding="utf-8")
-    server.projections[:] = [ANSWERED_PROJECTIONS[-1]]
-    if not is_t3_running:
-        server.runtime_path.unlink()
+    in_progress_item = {
+        **ANSWERED_ITEM,
+        "status": "running",
+        "completedAt": None,
+        "updatedAt": QUESTION_ITEM["completedAt"],
+    }
+    server.projections[:] = [
+        question_projection(in_progress_item, run_status="running", is_pending=False)
+    ]
     started_task_ids = []
     monkeypatch.setattr(
         spawn, "start_task_executor", lambda task_id, _task, **_: started_task_ids.append(task_id)
     )
+    act_after_each_poll(
+        monkeypatch, lambda: server.projections.__setitem__(0, ANSWERED_PROJECTIONS[-1])
+    )
 
     launch_agent.run_launch_agent_pass()
 
-    if not is_t3_running:
-        assert started_task_ids == []
-        return
     assert started_task_ids == [support.TASK_ID]
     task = execute(ledger_path)
     assert task["status"] == ledger.STATUS_FINISHED

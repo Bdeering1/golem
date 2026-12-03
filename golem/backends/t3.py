@@ -369,6 +369,8 @@ def parsed_timestamp(value: object) -> datetime | None:
 
 
 def is_item_ended_by(item: ledger.JsonObject, ended_by: datetime) -> bool:
+    if item.get("status") not in TERMINAL_ITEM_STATUSES:
+        return False
     ended_at = parsed_timestamp(item.get("completedAt") or item.get("updatedAt"))
     return ended_at is None or ended_at <= ended_by
 
@@ -616,14 +618,12 @@ def watch_waiting_thread(task_id: str, task: ledger.Task) -> common.RunOutcome |
         if progress_recorded_at is not None:
             watcher.skip_previous_items(progress_recorded_at)
         projection = watcher.poll()
-        while projection is None or is_request_pending(projection):
+        while projection is not None and is_request_pending(projection):
             if not is_session_waiting_for_answer(ledger.load_tasks(), task_id, session_id):
-                return None
-            if projection is None and not t3_code.is_running():
                 return None
             time.sleep(ANSWER_POLL_SECONDS)
             projection = watcher.poll()
-        if not mark_answered_task_running(task_id, session_id):
+        if projection is None or not mark_answered_task_running(task_id, session_id):
             return None
         outcome = wait_for_quiet_thread(None, watcher, projection)
     if outcome is not None and outcome.is_usage_limit:
