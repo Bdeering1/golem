@@ -6,12 +6,14 @@ import sys
 import time
 from datetime import date, datetime
 from pathlib import Path
+from unittest.mock import Mock
 
 import pexpect
 import pyte
 import pytest
 
-from golem import board, cli, display, ledger, progress_log
+from golem import board, cli, display, ledger, progress_log, scheduling
+from golem.backends import claude
 from tests import support
 
 TODAY = date(2030, 3, 10)
@@ -691,3 +693,31 @@ def test_board_redraws_after_its_columns_scroll_back_into_view(narrow_keys, wide
     lines = frame_lines(statuses_tasks(), wide_width, HEIGHT, state)
 
     assert "Review" in "\n".join(lines)
+
+
+def test_retry_action_runs_the_task_now_during_a_usage_window(
+    installed_launch_agent, fake_commands, ledger_path, monkeypatch
+):
+    support.write_task(ledger_path, ledger.STATUS_FAILED)
+    monkeypatch.setattr(claude, "next_reset_time", lambda _environment: support.RESET_TIME)
+    monkeypatch.setattr(scheduling, "scheduled_time", lambda _: support.RESET_TIME)
+    command_prefix = list(board.GOLEM_COMMAND)
+
+    def run_in_process(command: list[str], input_text: str = "") -> tuple[int, str]:
+        assert command[: len(command_prefix)] == command_prefix
+        return cli.main(command[len(command_prefix) :]), ""
+
+    monkeypatch.setattr(board, "run_captured", run_in_process)
+    row = display.ListRow(support.TASK_ID, "", "", "", "", "", None)
+    state = board.BoardState()
+
+    board.run_action(
+        Mock(),
+        state,
+        board.board_snapshot(support.read_tasks(ledger_path), NOW),
+        board.ACTION_RETRY,
+        row,
+    )
+
+    due_at = datetime.fromisoformat(support.read_task(ledger_path)["due_at"])
+    assert due_at <= datetime.now().astimezone()
