@@ -5,8 +5,8 @@ import time
 import uuid
 from contextlib import suppress
 from dataclasses import dataclass, field
-from datetime import datetime
-from typing import TYPE_CHECKING, cast
+from datetime import UTC, datetime
+from typing import TYPE_CHECKING, cast, overload
 
 if TYPE_CHECKING:
     import io
@@ -24,6 +24,7 @@ EFFORT_ARGUMENT = "--effort"
 PERMISSION_MODE_ARGUMENT = "--permission-mode"
 SUPPORTED_ARGUMENTS = {PROVIDER_ARGUMENT, MODEL_ARGUMENT, EFFORT_ARGUMENT, PERMISSION_MODE_ARGUMENT}
 PROJECTION_POLL_SECONDS = 2
+ANSWER_POLL_SECONDS = 10
 TOKEN_REISSUE_SECONDS = 60 * 60
 EXIT_WAITING_FOR_ANSWER = 2
 WAITING_FOR_ANSWER_REASON = "waiting for an answer in T3 Code"
@@ -80,6 +81,19 @@ def validate_run_arguments(agent_args: list[str]) -> None:
         f"golem: {model} does not offer {EFFORT_ARGUMENT} {arguments.effort}; "
         f"choose from: {', '.join(levels)}"
     )
+
+
+def is_waiting_for_answer(task: ledger.Task) -> bool:
+    return (
+        task["backend"] == ledger.BACKEND_T3
+        and task["status"] == ledger.STATUS_BLOCKED
+        and task.get("gate_stop_reason") == WAITING_FOR_ANSWER_REASON
+    )
+
+
+def is_session_waiting_for_answer(tasks: ledger.Tasks, task_id: str, session_id: str) -> bool:
+    task = tasks.get(task_id)
+    return task is not None and task["session_id"] == session_id and is_waiting_for_answer(task)
 
 
 def conversation_id(task: ledger.Task) -> str | None:
@@ -203,10 +217,14 @@ class ThreadWatcher:
     def projection(self) -> ledger.JsonObject:
         return t3_code.thread_projection(self.origin, self.current_token(), self.thread_id)
 
-    def skip_previous_items(self) -> None:
+    def skip_previous_items(self, ended_by: datetime | None = None) -> None:
         with suppress(*t3_code.T3_CODE_ERRORS):
             items = json_objects(self.projection().get("turnItems"))
-            self.previous_item_ids = {cast("str", item["id"]) for item in items}
+            self.previous_item_ids = {
+                cast("str", item["id"])
+                for item in items
+                if ended_by is None or is_item_ended_by(item, ended_by)
+            }
 
     def poll(self) -> ledger.JsonObject | None:
         with suppress(*t3_code.T3_CODE_ERRORS):
@@ -330,6 +348,11 @@ def parsed_timestamp(value: object) -> datetime | None:
         return None
 
 
+def is_item_ended_by(item: ledger.JsonObject, ended_by: datetime) -> bool:
+    ended_at = parsed_timestamp(item.get("completedAt") or item.get("updatedAt"))
+    return ended_at is None or ended_at <= ended_by
+
+
 def send_output(stdout: str) -> ledger.JsonObject:
     try:
         parsed_output = cast("object", json.loads(stdout))
@@ -431,17 +454,20 @@ def last_reply(projection: ledger.JsonObject, run: ledger.JsonObject | None) -> 
 
 
 def latest_run_outcome(
-    outcome: common.RunOutcome,
+    outcome: common.RunOutcome | None,
     projection: ledger.JsonObject,
     run: ledger.JsonObject | None,
     watcher: ThreadWatcher,
-) -> common.RunOutcome:
-    if run is None or watcher.run_id is None or run.get("id") == watcher.run_id:
+) -> common.RunOutcome | None:
+    if run is None:
+        return outcome
+    if outcome is not None and (watcher.run_id is None or run.get("id") == watcher.run_id):
         return outcome
     watcher.run_id = cast("str | None", run.get("id"))
     if run.get("status") == COMPLETED_STATUS:
+        fallback_result = None if outcome is None else outcome.result
         return common.RunOutcome(
-            0, last_reply(projection, run) or outcome.result, is_usage_limit=False
+            0, last_reply(projection, run) or fallback_result, is_usage_limit=False
         )
     failure = watcher.last_failure()
     return failed_run_outcome(1, failure, failure.get("message"), run.get("status"))
@@ -456,12 +482,25 @@ def is_sent_run_cancelled_before_start(
     )
 
 
+@overload
 def wait_for_quiet_thread(
-    outcome: common.RunOutcome,
+    outcome: common.RunOutcome, watcher: ThreadWatcher, projection: ledger.JsonObject | None
+) -> common.RunOutcome: ...
+
+
+@overload
+def wait_for_quiet_thread(
+    outcome: None, watcher: ThreadWatcher, projection: ledger.JsonObject | None
+) -> common.RunOutcome | None: ...
+
+
+def wait_for_quiet_thread(
+    outcome: common.RunOutcome | None,
     watcher: ThreadWatcher,
     projection: ledger.JsonObject | None,
-) -> common.RunOutcome:
+) -> common.RunOutcome | None:
     # T3 Code runs a subagent's follow-up in a new run, which `thread send --wait` doesn't follow.
+    # Without a send outcome, the latest run's outcome is the result.
     while True:
         if projection is not None:
             if is_sent_run_cancelled_before_start(projection, watcher):
@@ -531,5 +570,60 @@ def run(
         if is_thread_readable and returncode != EXIT_WAITING_FOR_ANSWER:
             outcome = wait_for_quiet_thread(outcome, watcher, first_projection)
     if outcome.is_usage_limit:
+        watcher.disable_auto_resume()
+    return outcome
+
+
+def mark_answered_task_running(task_id: str, session_id: str) -> bool:
+    with ledger.locked_tasks() as tasks:
+        if not is_session_waiting_for_answer(tasks, task_id, session_id):
+            return False
+        task = tasks[task_id]
+        task["status"] = ledger.STATUS_RUNNING
+        task.pop("gate_stop_reason", None)
+        return True
+
+
+def watch_waiting_thread(task_id: str, task: ledger.Task) -> common.RunOutcome | None:
+    if not t3_code.is_running():
+        return None
+    try:
+        origin = t3_code.server_origin()
+        token = t3_code.issue_token()
+    except t3_code.T3_CODE_ERRORS:
+        return None
+    session_id = task["session_id"]
+    thread_id = task.get("t3_code_thread_id") or cast("str", conversation_id(task))
+    progress_path = progress_log.progress_path(session_id)
+    progress_recorded_at = (
+        datetime.fromtimestamp(progress_path.stat().st_mtime, UTC)
+        if progress_path.exists()
+        else None
+    )
+    with progress_log.progress_writer(session_id) as record_progress:
+        watcher = ThreadWatcher(
+            task_id,
+            session_id,
+            thread_id,
+            origin,
+            record_progress,
+            native_session_id=task.get("native_session_id"),
+            token=token,
+            token_issued_at=time.monotonic(),
+        )
+        if progress_recorded_at is not None:
+            watcher.skip_previous_items(progress_recorded_at)
+        projection = watcher.poll()
+        while projection is None or is_request_pending(projection):
+            if not is_session_waiting_for_answer(ledger.load_tasks(), task_id, session_id):
+                return None
+            if projection is None and not t3_code.is_running():
+                return None
+            time.sleep(ANSWER_POLL_SECONDS)
+            projection = watcher.poll()
+        if not mark_answered_task_running(task_id, session_id):
+            return None
+        outcome = wait_for_quiet_thread(None, watcher, projection)
+    if outcome is not None and outcome.is_usage_limit:
         watcher.disable_auto_resume()
     return outcome
