@@ -29,7 +29,7 @@ def open_app_and_record_opening(
 
 
 def pickup_directory_lock(
-    task_id: str, task: ledger.Task, directory: str, *, is_terminal_client: bool
+    task_id: str, task: ledger.Task, directory: str
 ) -> io.TextIOWrapper | None:
     directory_lock_file = locks.acquire_lock(locks.directory_lock_path(directory))
     if directory_lock_file is not None:
@@ -38,7 +38,7 @@ def pickup_directory_lock(
         raise SystemExit(
             f"golem: task is running: {task_id}; use golem watch {task_id} to follow it"
         )
-    if is_terminal_client or not t3.is_waiting_for_answer(task):
+    if not t3.is_waiting_for_answer(task):
         raise SystemExit(f"golem: directory is busy: {directory}")
     return None
 
@@ -76,9 +76,7 @@ def pickup(
             raise SystemExit(f"golem: task has not started: {task_id}")
         task_directories.reject_missing_worktree(task, worktrees)
         directory = ledger.directory_to_lock(task, task.get("worktree"))
-        directory_lock_file = pickup_directory_lock(
-            task_id, task, directory, is_terminal_client=client.is_terminal
-        )
+        directory_lock_file = pickup_directory_lock(task_id, task, directory)
         backend = registry.task_backend(task)
         conversation_id = backend.conversation_id(task)
         if conversation_id is None:
