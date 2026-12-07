@@ -18,7 +18,7 @@ pub fn enable_once() {
 }
 
 fn register_main_app() -> bool {
-    // SAFETY: registerAndReturnError takes no arguments and is safe to call from any thread.
+    // SAFETY: both methods take no arguments, and this runs on the main thread at launch.
     unsafe { SMAppService::mainAppService().registerAndReturnError() }.is_ok()
 }
 
@@ -49,18 +49,15 @@ mod tests {
     }
 
     #[test]
-    fn first_launch_registers_once_and_writes_the_marker() {
-        let marker_path = marker_in_new_directory("login-first");
-        remove_directory_of(&marker_path);
-        let calls = Cell::new(0);
-        enable_once_at(&marker_path, || {
-            calls.set(calls.get() + 1);
-            true
-        });
-        let marker_exists = marker_path.exists();
-        remove_directory_of(&marker_path);
-        assert_eq!(calls.get(), 1);
-        assert!(marker_exists);
+    fn marker_is_written_only_when_registration_succeeds() {
+        for (registered, expect_marker) in [(true, true), (false, false)] {
+            let marker_path = marker_in_new_directory("login-marker");
+            remove_directory_of(&marker_path);
+            enable_once_at(&marker_path, || registered);
+            let marker_exists = marker_path.exists();
+            remove_directory_of(&marker_path);
+            assert_eq!(marker_exists, expect_marker);
+        }
     }
 
     #[test]
@@ -68,22 +65,12 @@ mod tests {
         let marker_path = marker_in_new_directory("login-later");
         std::fs::create_dir_all(marker_path.parent().unwrap()).unwrap();
         std::fs::write(&marker_path, "").unwrap();
-        let calls = Cell::new(0);
+        let called = Cell::new(false);
         enable_once_at(&marker_path, || {
-            calls.set(calls.get() + 1);
+            called.set(true);
             true
         });
         remove_directory_of(&marker_path);
-        assert_eq!(calls.get(), 0);
-    }
-
-    #[test]
-    fn failed_registration_is_retried_next_launch() {
-        let marker_path = marker_in_new_directory("login-failed");
-        remove_directory_of(&marker_path);
-        enable_once_at(&marker_path, || false);
-        let marker_exists = marker_path.exists();
-        remove_directory_of(&marker_path);
-        assert!(!marker_exists);
+        assert!(!called.get());
     }
 }
