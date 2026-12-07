@@ -15,12 +15,6 @@ golem runs on macOS and needs:
 curl -fsSL https://raw.githubusercontent.com/Bdeering1/golem/main/install.sh | sh
 ```
 
-The script installs uv if it's missing, installs the latest golem release, and sets up its launch agent. Run it again to upgrade. It asks whether to install the golem app. Pass `--app` or `--no-app` to answer ahead of time, or `--yes` to accept every question:
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/Bdeering1/golem/main/install.sh | sh -s -- --app
-```
-
 ## Quick start
 
 golem calls each queued session a task. Tasks run unattended, so golem turns off permission prompts unless you pass your own permission flag.

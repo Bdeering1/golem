@@ -1,6 +1,4 @@
 #!/bin/sh
-# Installs golem from its latest release:
-#   curl -fsSL https://raw.githubusercontent.com/Bdeering1/golem/main/install.sh | sh -s -- [--app | --no-app] [--yes]
 set -eu
 
 REPOSITORY=Bdeering1/golem
