@@ -11,7 +11,7 @@ AGENT_INSTALL = "golem agent install"
 TIMEOUT_SECONDS = 10
 FAKES = {
     "uname": 'printf "%s\\n" "$INSTALL_UNAME"',
-    "curl": 'printf "https://github.com/Bdeering1/golem/releases/tag/v1.0.0"',
+    "curl": 'printf "%s" "$INSTALL_RELEASE_URL"',
     "uv": '[ "$*" = "tool dir --bin" ] && printf "%s\\n" "$INSTALL_BIN"; exit 0',
     "golem": '[ "$1" = "$INSTALL_FAILING_GOLEM_COMMAND" ] && exit 1; exit 0',
 }
@@ -33,6 +33,7 @@ def install_environment(tmp_path):
         "INSTALL_BIN": str(bin_path),
         "INSTALL_LOG": str(tmp_path / "install-log"),
         "INSTALL_UNAME": "Darwin",
+        "INSTALL_RELEASE_URL": "https://github.com/Bdeering1/golem/releases/tag/v1.0.0",
         "INSTALL_FAILING_GOLEM_COMMAND": "",
     }
 
@@ -99,3 +100,15 @@ def test_failed_step_stops_and_names_step(install_environment):
     assert result.returncode != 0
     assert "launch agent" in result.stderr
     assert APP_INSTALL not in commands_run(install_environment)
+
+
+def test_no_latest_release_stops_before_installing_golem(install_environment):
+    install_environment["INSTALL_RELEASE_URL"] = "https://github.com/Bdeering1/golem/releases"
+
+    result = run_without_terminal(install_environment, "--app")
+
+    assert result.returncode != 0
+    assert "no release" in result.stderr
+    assert not any(
+        command.startswith("uv tool install") for command in commands_run(install_environment)
+    )
