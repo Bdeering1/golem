@@ -1,4 +1,4 @@
-//! Starts the app at login. The login item is turned on once per install, so a user who turns
+//! Starts the app at login. The login item is turned on once per user, so a user who turns
 //! it off in System Settings keeps it off.
 
 use std::path::{Path, PathBuf};
