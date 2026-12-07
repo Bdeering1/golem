@@ -8,13 +8,17 @@ Queue agent sessions, chain them together, run them on different accounts, and s
 
 golem runs on macOS and needs:
 
-- [uv](https://docs.astral.sh/uv/getting-started/installation/)
 - [Claude Code](https://code.claude.com/docs/en/setup) or [Codex](https://developers.openai.com/codex)
 - [gh](https://cli.github.com/) (optional, for PR status)
 
 ```bash
-uv tool install git+https://github.com/Bdeering1/golem
-golem agent install
+curl -fsSL https://raw.githubusercontent.com/Bdeering1/golem/main/install.sh | sh
+```
+
+The script installs uv if it's missing, installs the latest golem release, and sets up its launch agent. Run it again to upgrade. It asks whether to install the golem app. Pass `--app` or `--no-app` to answer ahead of time, or `--yes` to accept every question:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Bdeering1/golem/main/install.sh | sh -s -- --app
 ```
 
 ## Quick start

@@ -1,0 +1,101 @@
+from pathlib import Path
+
+import pexpect
+import pytest
+
+from golem import spawn
+
+SCRIPT = Path(__file__).resolve().parent.parent / "install.sh"
+APP_INSTALL = "golem app install"
+AGENT_INSTALL = "golem agent install"
+TIMEOUT_SECONDS = 10
+FAKES = {
+    "uname": 'printf "%s\\n" "$INSTALL_UNAME"',
+    "curl": 'printf "https://github.com/Bdeering1/golem/releases/tag/v1.0.0"',
+    "uv": '[ "$*" = "tool dir --bin" ] && printf "%s\\n" "$INSTALL_BIN"; exit 0',
+    "golem": '[ "$1" = "$INSTALL_FAILING_GOLEM_COMMAND" ] && exit 1; exit 0',
+}
+
+
+@pytest.fixture
+def install_environment(tmp_path):
+    bin_path = tmp_path / "install-bin"
+    bin_path.mkdir()
+    for name, body in FAKES.items():
+        fake_path = bin_path / name
+        fake_path.write_text(
+            f'#!/bin/sh\nprintf "%s\\n" "{name} $*" >> "$INSTALL_LOG"\n{body}\n', encoding="utf-8"
+        )
+        fake_path.chmod(0o755)
+    return {
+        "PATH": str(bin_path),
+        "HOME": str(tmp_path),
+        "INSTALL_BIN": str(bin_path),
+        "INSTALL_LOG": str(tmp_path / "install-log"),
+        "INSTALL_UNAME": "Darwin",
+        "INSTALL_FAILING_GOLEM_COMMAND": "",
+    }
+
+
+def commands_run(environment: dict[str, str]) -> list[str]:
+    log_path = Path(environment["INSTALL_LOG"])
+    return log_path.read_text(encoding="utf-8").splitlines() if log_path.exists() else []
+
+
+def run_without_terminal(environment: dict[str, str], *arguments: str):
+    return spawn.subprocess.run(
+        ["/bin/sh", str(SCRIPT), *arguments],
+        env=environment,
+        capture_output=True,
+        text=True,
+        start_new_session=True,
+        timeout=TIMEOUT_SECONDS,
+        check=False,
+    )
+
+
+@pytest.mark.parametrize(
+    ("arguments", "is_app_installed"),
+    [(("--app",), True), (("--yes",), True), (("--no-app",), False), ((), False)],
+)
+def test_app_question_without_terminal(install_environment, arguments, is_app_installed):
+    result = run_without_terminal(install_environment, *arguments)
+
+    assert result.returncode == 0, result.stderr
+    assert AGENT_INSTALL in commands_run(install_environment)
+    assert (APP_INSTALL in commands_run(install_environment)) is is_app_installed
+    if not is_app_installed:
+        assert APP_INSTALL in result.stdout
+
+
+@pytest.mark.parametrize(("answer", "is_app_installed"), [("y", True), ("", False)])
+def test_app_question_reads_terminal(install_environment, answer, is_app_installed):
+    child = pexpect.spawn(
+        "/bin/sh", [str(SCRIPT)], env=install_environment, timeout=TIMEOUT_SECONDS
+    )
+    child.expect(r"\[y/N\]")
+    child.sendline(answer)
+    child.expect(pexpect.EOF)
+    child.close()
+
+    assert child.exitstatus == 0
+    assert (APP_INSTALL in commands_run(install_environment)) is is_app_installed
+
+
+def test_other_systems_stop_before_changes(install_environment):
+    install_environment["INSTALL_UNAME"] = "Linux"
+
+    result = run_without_terminal(install_environment, "--app")
+
+    assert result.returncode != 0
+    assert commands_run(install_environment) == ["uname -s"]
+
+
+def test_failed_step_stops_and_names_step(install_environment):
+    install_environment["INSTALL_FAILING_GOLEM_COMMAND"] = "agent"
+
+    result = run_without_terminal(install_environment, "--app")
+
+    assert result.returncode != 0
+    assert "launch agent" in result.stderr
+    assert APP_INSTALL not in commands_run(install_environment)
