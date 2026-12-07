@@ -1,0 +1,84 @@
+import hashlib
+import http
+import importlib.metadata
+import io
+import os
+import shutil
+import subprocess
+import tarfile
+import tempfile
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+ARCHIVE_NAME = "Golem.app.tar.gz"
+CHECKSUM_NAME = f"{ARCHIVE_NAME}.sha256"
+APP_NAME = "Golem.app"
+APP_PROCESS_NAME = "golem-app"
+SYSTEM_APPLICATIONS = Path("/Applications")
+QUIT_TIMEOUT_SECONDS = 10
+QUIT_POLL_SECONDS = 0.1
+
+
+def fetch(release_path: str) -> bytes | None:
+    with tempfile.TemporaryDirectory() as directory:
+        download = Path(directory) / "download"
+        try:
+            urllib.request.urlretrieve(
+                f"https://github.com/Bdeering1/golem/releases/download/{release_path}", download
+            )
+        except urllib.error.HTTPError as error:
+            if error.code == http.HTTPStatus.NOT_FOUND:
+                return None
+            raise SystemExit(f"golem: download failed: {error}") from None
+        return download.read_bytes()
+
+
+def is_app_running() -> bool:
+    return (
+        subprocess.run(
+            ["pgrep", "-x", APP_PROCESS_NAME], capture_output=True, check=False
+        ).returncode
+        == 0
+    )
+
+
+def quit_app() -> None:
+    if not is_app_running():
+        return
+    subprocess.run(["pkill", "-x", APP_PROCESS_NAME], capture_output=True, check=False)
+    deadline = time.monotonic() + QUIT_TIMEOUT_SECONDS
+    while is_app_running():
+        if time.monotonic() > deadline:
+            raise SystemExit("golem: the app did not quit")
+        time.sleep(QUIT_POLL_SECONDS)
+
+
+def install_directory() -> Path:
+    if os.access(SYSTEM_APPLICATIONS, os.W_OK):
+        return SYSTEM_APPLICATIONS
+    directory = Path.home() / "Applications"
+    directory.mkdir(parents=True, exist_ok=True)
+    return directory
+
+
+def install_app() -> int:
+    version = importlib.metadata.version("golem")
+    release = f"v{version}"
+    archive = fetch(f"{release}/{ARCHIVE_NAME}")
+    checksum = fetch(f"{release}/{CHECKSUM_NAME}")
+    if archive is None or checksum is None:
+        raise SystemExit(f"golem: release v{version} has no app")
+    if checksum.decode().split()[:1] != [hashlib.sha256(archive).hexdigest()]:
+        raise SystemExit("golem: the downloaded app does not match the release checksum")
+    with tempfile.TemporaryDirectory() as extract_directory:
+        with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as tar:
+            tar.extractall(extract_directory, filter="data")
+        quit_app()
+        app = install_directory() / APP_NAME
+        shutil.rmtree(app, ignore_errors=True)
+        shutil.move(Path(extract_directory) / APP_NAME, app)
+    subprocess.run(["open", str(app)], check=True)
+    print(f"golem: installed the app at {app}")
+    return 0
