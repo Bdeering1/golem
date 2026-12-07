@@ -4,6 +4,7 @@ import importlib.metadata
 import io
 import os
 import shutil
+import socket
 import subprocess
 import tarfile
 import tempfile
@@ -19,9 +20,11 @@ APP_PROCESS_NAME = "golem-app"
 SYSTEM_APPLICATIONS = Path("/Applications")
 QUIT_TIMEOUT_SECONDS = 10
 QUIT_POLL_SECONDS = 0.1
+DOWNLOAD_TIMEOUT_SECONDS = 60
 
 
 def fetch(release_path: str) -> bytes | None:
+    socket.setdefaulttimeout(DOWNLOAD_TIMEOUT_SECONDS)
     with tempfile.TemporaryDirectory() as directory:
         download = Path(directory) / "download"
         try:
@@ -69,7 +72,7 @@ def install_app() -> int:
     archive = fetch(f"{release}/{ARCHIVE_NAME}")
     checksum = fetch(f"{release}/{CHECKSUM_NAME}")
     if archive is None or checksum is None:
-        raise SystemExit(f"golem: release v{version} has no app")
+        raise SystemExit(f"golem: release {release} has no app")
     if checksum.decode().split()[:1] != [hashlib.sha256(archive).hexdigest()]:
         raise SystemExit("golem: the downloaded app does not match the release checksum")
     with tempfile.TemporaryDirectory() as extract_directory:
@@ -77,7 +80,8 @@ def install_app() -> int:
             tar.extractall(extract_directory, filter="data")
         quit_app()
         app = install_directory() / APP_NAME
-        shutil.rmtree(app, ignore_errors=True)
+        if app.exists():
+            shutil.rmtree(app)
         shutil.move(Path(extract_directory) / APP_NAME, app)
     subprocess.run(["open", str(app)], check=True)
     print(f"golem: installed the app at {app}")
