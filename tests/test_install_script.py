@@ -12,7 +12,7 @@ TIMEOUT_SECONDS = 10
 FAKES = {
     "uname": 'printf "%s\\n" "$INSTALL_UNAME"',
     "curl": 'case "$*" in *astral.sh*) printf "%s\\n" "$INSTALL_UV_INSTALLER" ;;'
-    ' *) printf "%s" "$INSTALL_RELEASE_URL" ;; esac',
+    ' *) printf "%s" "$INSTALL_RELEASES" ;; esac',
     "uv": 'case "$*" in "tool dir --bin") printf "%s\\n" "$INSTALL_TOOL_BIN" ;;'
     ' "tool update-shell") case ":$PATH:" in *":$INSTALL_TOOL_BIN:"*) ;;'
     ' *) printf "%s\\n" "$INSTALL_TOOL_BIN" >> "$HOME/.zshenv" ;; esac ;; esac',
@@ -31,12 +31,12 @@ def install_environment(tmp_path):
         )
         fake_path.chmod(0o755)
     return {
-        "PATH": str(bin_path),
+        "PATH": f"{bin_path}:/usr/bin:/bin",
         "HOME": str(tmp_path),
         "INSTALL_TOOL_BIN": str(tmp_path / "tool-bin"),
         "INSTALL_LOG": str(tmp_path / "install-log"),
         "INSTALL_UNAME": "Darwin",
-        "INSTALL_RELEASE_URL": "https://github.com/Bdeering1/golem/releases/tag/v1.0.0",
+        "INSTALL_RELEASES": '[\n  {\n    "tag_name": "v1.0.0",\n    "prerelease": true\n  }\n]',
         "INSTALL_FAILING_GOLEM_COMMAND": "",
         "INSTALL_UV_INSTALLER": "",
     }
@@ -97,7 +97,7 @@ def test_app_question_reads_terminal(install_environment, answer, is_app_install
     ("variable", "value", "message", "skipped_command"),
     [
         ("INSTALL_UNAME", "Linux", "macOS", "curl"),
-        ("INSTALL_RELEASE_URL", "https://github.com/Bdeering1/golem/releases", "no release", "uv"),
+        ("INSTALL_RELEASES", "[]", "no release", "uv"),
         ("INSTALL_FAILING_GOLEM_COMMAND", "agent", "launch agent", APP_INSTALL),
     ],
 )
@@ -121,7 +121,6 @@ def test_missing_uv_installs_uv_then_latest_golem_on_new_shell_path(
     (tmp_path / "install-bin" / "uv").rename(uv_source)
     tool_bin = tmp_path / ".local" / "bin"
     uv_dir = tmp_path / "uv-dir" if is_uv_install_dir_set else tool_bin
-    install_environment["PATH"] += ":/bin"
     install_environment["INSTALL_TOOL_BIN"] = str(tool_bin)
     install_environment["INSTALL_UV_INSTALLER"] = (
         f'mkdir -p "{uv_dir}" && mv "{uv_source}" "{uv_dir}/uv"'

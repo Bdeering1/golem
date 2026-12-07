@@ -57,12 +57,10 @@ main() {
     fi
 
     say "find the latest golem release"
-    release_url=$(curl -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/$REPOSITORY/releases/latest") ||
+    releases=$(curl -fsSL "https://api.github.com/repos/$REPOSITORY/releases?per_page=1") ||
         fail "failed to find the latest golem release"
-    case $release_url in
-        */releases/tag/*) release_tag=${release_url##*/releases/tag/} ;;
-        *) fail "golem has no release to install yet" ;;
-    esac
+    release_tag=$(printf '%s\n' "$releases" | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' | head -n 1)
+    [ -n "$release_tag" ] || fail "golem has no release to install yet"
 
     if ! command -v uv >/dev/null; then
         step "install uv" install_uv
