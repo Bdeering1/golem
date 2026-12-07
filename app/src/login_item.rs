@@ -1,5 +1,4 @@
-//! Starts the app at login. The login item is turned on once per user, so a user who turns
-//! it off in System Settings keeps it off.
+//! Turns on the login item once per user, so a user who turns it off in System Settings keeps it off.
 
 use std::path::{Path, PathBuf};
 
@@ -18,7 +17,6 @@ pub fn enable_once() {
 }
 
 fn register_main_app() -> bool {
-    // SAFETY: both methods take no arguments, and this runs on the main thread at launch.
     unsafe { SMAppService::mainAppService().registerAndReturnError() }.is_ok()
 }
 
