@@ -81,12 +81,26 @@ def test_install_replaces_the_app_and_opens_it(
     assert fake_commands["open-args"].read_text(encoding="utf-8") == f"{bundle}\n"
 
 
-def test_checksum_mismatch_installs_nothing(applications, running_app, release, fake_commands):
-    bundle = installed_app(applications)
-    running_app.touch()
+def corrupt_checksum(release, _bundle):
     release[f"{RELEASE}/{app_install.CHECKSUM_NAME}"] = b"0" * 64
 
-    with pytest.raises(SystemExit, match="checksum"):
+
+def lock_app_folder(_release, bundle):
+    (bundle / BINARY).parent.chmod(0o555)
+
+
+@pytest.mark.parametrize(
+    ("break_install", "message"),
+    [(corrupt_checksum, "checksum"), (lock_app_folder, "can't replace")],
+)
+def test_failed_install_changes_nothing(
+    applications, running_app, release, fake_commands, break_install, message
+):
+    bundle = installed_app(applications)
+    running_app.touch()
+    break_install(release, bundle)
+
+    with pytest.raises(SystemExit, match=message):
         cli.main(["app", "install"])
 
     assert (bundle / BINARY).read_text(encoding="utf-8") == "old"

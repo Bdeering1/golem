@@ -81,8 +81,10 @@ def install_app() -> int:
     with tempfile.TemporaryDirectory() as extract_directory:
         with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as tar:
             tar.extractall(extract_directory, filter="data")
-        quit_app()
         app = install_directory() / APP_NAME
+        if any(not os.access(directory, os.W_OK) for directory, _, _ in os.walk(app)):
+            raise SystemExit(f"golem: can't replace {app}; delete it with sudo and try again")
+        quit_app()
         if app.exists():
             shutil.rmtree(app)
         shutil.move(Path(extract_directory) / APP_NAME, app)
