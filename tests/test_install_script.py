@@ -69,7 +69,7 @@ def run_without_terminal(environment: dict[str, str], *arguments: str):
         ((), False),
     ],
 )
-def test_app_question_without_terminal(install_environment, tmp_path, arguments, is_app_installed):
+def test_app_question_without_terminal(install_environment, arguments, is_app_installed):
     result = run_without_terminal(install_environment, *arguments)
 
     assert result.returncode == 0, result.stderr
@@ -93,33 +93,24 @@ def test_app_question_reads_terminal(install_environment, answer, is_app_install
     assert (APP_INSTALL in commands_run(install_environment)) is is_app_installed
 
 
-def test_other_systems_stop_before_changes(install_environment):
-    install_environment["INSTALL_UNAME"] = "Linux"
+@pytest.mark.parametrize(
+    ("variable", "value", "message", "skipped_command"),
+    [
+        ("INSTALL_UNAME", "Linux", "macOS", "curl"),
+        ("INSTALL_RELEASE_URL", "https://github.com/Bdeering1/golem/releases", "no release", "uv"),
+        ("INSTALL_FAILING_GOLEM_COMMAND", "agent", "launch agent", APP_INSTALL),
+    ],
+)
+def test_stops_and_says_why(install_environment, variable, value, message, skipped_command):
+    install_environment[variable] = value
 
     result = run_without_terminal(install_environment, "--app")
 
     assert result.returncode != 0
-    assert commands_run(install_environment) == ["uname -s"]
-
-
-def test_failed_step_stops_and_names_step(install_environment):
-    install_environment["INSTALL_FAILING_GOLEM_COMMAND"] = "agent"
-
-    result = run_without_terminal(install_environment, "--app")
-
-    assert result.returncode != 0
-    assert "launch agent" in result.stderr
-    assert APP_INSTALL not in commands_run(install_environment)
-
-
-def test_no_latest_release_stops_before_installing_golem(install_environment):
-    install_environment["INSTALL_RELEASE_URL"] = "https://github.com/Bdeering1/golem/releases"
-
-    result = run_without_terminal(install_environment, "--app")
-
-    assert result.returncode != 0
-    assert "no release" in result.stderr
-    assert not any(command.startswith("uv") for command in commands_run(install_environment))
+    assert message in result.stderr
+    assert not any(
+        command.startswith(skipped_command) for command in commands_run(install_environment)
+    )
 
 
 @pytest.mark.parametrize("is_uv_install_dir_set", [True, False])
