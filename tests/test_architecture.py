@@ -1,8 +1,10 @@
 import ast
+import graphlib
 from pathlib import Path
 
+import pytest
+
 PACKAGE_ROOT = Path(__file__).parent.parent / "golem"
-LAYER_BANS = {"golem.backends": "golem.clients"}
 CAST_COUNTS = {
     "golem.accounts": 4,
     "golem.backends.claude": 11,
@@ -67,40 +69,24 @@ def import_graph() -> dict[str, set[str]]:
     }
 
 
-def find_cycle(graph: dict[str, set[str]]) -> list[str] | None:
-    finished: set[str] = set()
-
-    def visit(name: str, path: list[str]) -> list[str] | None:
-        if name in path:
-            return [*path[path.index(name) :], name]
-        if name in finished:
-            return None
-        for imported in sorted(graph[name]):
-            if cycle := visit(imported, [*path, name]):
-                return cycle
-        finished.add(name)
-        return None
-
-    return next(filter(None, (visit(name, []) for name in sorted(graph))), None)
-
-
 def test_golem_modules_have_no_import_cycle():
-    cycle = find_cycle(import_graph())
+    try:
+        graphlib.TopologicalSorter(import_graph()).prepare()
+    except graphlib.CycleError as error:
+        cycle = " -> ".join(reversed(error.args[1]))
+        pytest.fail(
+            f"import cycle {cycle}: move the shared logic into the module the other already "
+            "imports (ledger for task-record predicates, chains for chain predicates)"
+        )
 
-    assert cycle is None, (
-        f"import cycle {' -> '.join(cycle or [])}: move the shared rule into the lower module "
-        "(ledger for task-record predicates, chains for chain predicates) instead of importing up"
-    )
 
-
-def test_lower_layers_do_not_import_higher_layers():
+def test_backends_do_not_import_clients():
     violations = [
         f"{name} imports {imported}"
         for name, imports in import_graph().items()
-        for lower, higher in LAYER_BANS.items()
-        if name.startswith(lower)
+        if name.startswith("golem.backends")
         for imported in imports
-        if imported.startswith(higher)
+        if imported.startswith("golem.clients")
     ]
 
     assert not violations, f"{violations}: backends must not depend on pickup clients"
