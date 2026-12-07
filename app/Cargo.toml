@@ -16,6 +16,7 @@ notify = "8"
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", features = ["NSApplication", "NSResponder", "NSRunningApplication", "NSScreen", "NSStatusBarButton", "NSStatusItem", "NSView", "NSWindow", "NSButton", "NSControl"] }
 objc2-foundation = { version = "0.3", features = ["NSGeometry"] }
+objc2-service-management = { version = "0.3", features = ["SMAppService"] }
 raw-window-handle = "0.6"
 regex = "1"
 serde = { version = "1", features = ["derive"] }
