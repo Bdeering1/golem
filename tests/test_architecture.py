@@ -119,9 +119,11 @@ def test_cast_count_only_falls():
         for path in PACKAGE_ROOT.rglob("*.py")
         if (count := cast_count(path))
     }
+    risen = [name for name, count in counts.items() if count > CAST_COUNTS.get(name, 0)]
 
-    assert counts == CAST_COUNTS, (
-        "cast() hides the shape of external JSON, which let T3 and Claude response changes "
-        "break runs. Give the data a TypedDict checked where it enters golem instead. "
-        "When the count falls, lower CAST_COUNTS to match."
+    assert not risen, (
+        f"{risen} added cast() calls. cast() hides the shape of external JSON, which let T3 and "
+        "Claude response changes break runs. Check the fields with isinstance instead of "
+        "raising CAST_COUNTS."
     )
+    assert counts == CAST_COUNTS, "cast() calls were removed: lower CAST_COUNTS to match"

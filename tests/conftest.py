@@ -15,10 +15,6 @@ from tests import support, t3_support
 GIT_CONFIG = """[user]
     name = Test
     email = test@example.com
-[commit]
-    gpgsign = false
-[tag]
-    gpgsign = false
 [maintenance]
     auto = false
 [gc]
