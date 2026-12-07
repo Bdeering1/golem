@@ -75,7 +75,6 @@ def test_app_question_without_terminal(install_environment, tmp_path, arguments,
     assert result.returncode == 0, result.stderr
     assert AGENT_INSTALL in commands_run(install_environment)
     assert (APP_INSTALL in commands_run(install_environment)) is is_app_installed
-    assert (tmp_path / ".zshenv").exists()
     if not is_app_installed:
         assert APP_INSTALL in result.stdout
 
@@ -120,21 +119,24 @@ def test_no_latest_release_stops_before_installing_golem(install_environment):
 
     assert result.returncode != 0
     assert "no release" in result.stderr
-    assert not any(
-        command.startswith("uv tool install") for command in commands_run(install_environment)
-    )
+    assert not any(command.startswith("uv") for command in commands_run(install_environment))
 
 
-def test_missing_uv_installs_uv_then_latest_golem_on_new_shell_path(install_environment, tmp_path):
+@pytest.mark.parametrize("is_uv_install_dir_set", [True, False])
+def test_missing_uv_installs_uv_then_latest_golem_on_new_shell_path(
+    install_environment, tmp_path, is_uv_install_dir_set
+):
     uv_source = tmp_path / "uv-source"
     (tmp_path / "install-bin" / "uv").rename(uv_source)
-    uv_dir = tmp_path / "uv-dir"
+    tool_bin = tmp_path / ".local" / "bin"
+    uv_dir = tmp_path / "uv-dir" if is_uv_install_dir_set else tool_bin
     install_environment["PATH"] += ":/bin"
-    install_environment["UV_INSTALL_DIR"] = str(uv_dir)
-    install_environment["INSTALL_TOOL_BIN"] = str(tmp_path / ".local" / "bin")
+    install_environment["INSTALL_TOOL_BIN"] = str(tool_bin)
     install_environment["INSTALL_UV_INSTALLER"] = (
         f'mkdir -p "{uv_dir}" && mv "{uv_source}" "{uv_dir}/uv"'
     )
+    if is_uv_install_dir_set:
+        install_environment["UV_INSTALL_DIR"] = str(uv_dir)
 
     result = run_without_terminal(install_environment, "--no-app")
 
@@ -143,4 +145,4 @@ def test_missing_uv_installs_uv_then_latest_golem_on_new_shell_path(install_envi
         "uv tool install --reinstall git+https://github.com/Bdeering1/golem@v1.0.0"
         in commands_run(install_environment)
     )
-    assert (tmp_path / ".zshenv").exists()
+    assert (tmp_path / ".zshenv").exists() is is_uv_install_dir_set

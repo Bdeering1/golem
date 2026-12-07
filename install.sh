@@ -56,10 +56,6 @@ main() {
         app=no
     fi
 
-    if ! command -v uv >/dev/null; then
-        step "install uv" install_uv
-    fi
-
     say "find the latest golem release"
     release_url=$(curl -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/$REPOSITORY/releases/latest") ||
         fail "failed to find the latest golem release"
@@ -68,6 +64,9 @@ main() {
         *) fail "golem has no release to install yet" ;;
     esac
 
+    if ! command -v uv >/dev/null; then
+        step "install uv" install_uv
+    fi
     step "install golem $release_tag" uv tool install --reinstall "git+https://github.com/$REPOSITORY@$release_tag"
     tool_bin=$(uv tool dir --bin) || fail "failed to find uv's tool directory"
     # uv tool update-shell edits nothing when the directory is already on this script's PATH.
