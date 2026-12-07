@@ -426,6 +426,25 @@ def test_launch_agent_resumes_running_task_after_reboot_once_t3_code_runs(
     assert task["result"] == T3_REPLY
 
 
+def test_sibling_of_dependent_waiting_for_t3_code_does_not_keep_launch_agent_running(server):
+    server.runtime_path.unlink()
+    tasks: ledger.Tasks = {
+        support.PARENT_ID: support.task_record(ledger.STATUS_FINISHED, task_id=support.PARENT_ID),
+        support.CHILD_ID: support.task_record(
+            ledger.STATUS_RUNNING,
+            task_id=support.CHILD_ID,
+            after=support.PARENT_ID,
+            backend=ledger.BACKEND_T3,
+            t3_code_thread_id="thread",
+        ),
+        support.SIBLING_ID: support.task_record(
+            ledger.STATUS_WAITING, task_id=support.SIBLING_ID, after=support.PARENT_ID
+        ),
+    }
+
+    assert not launch_agent.has_pending_tasks(tasks)
+
+
 def test_resumed_task_fails_when_its_thread_no_longer_exists(
     server, installed_launch_agent, ledger_path, monkeypatch
 ):
@@ -830,3 +849,37 @@ def test_t3_code_quitting_during_run_keeps_task_running_until_resumed(
     task = execute(ledger_path)
     assert task["status"] == ledger.STATUS_FINISHED
     assert task["result"] == LATER_REPLY
+
+
+SERVER_STOP_CANCELLED_RUN = {**FIRST_RUN_ENDED, "status": "cancelled"}
+RESTART_CONTINUATION_RUN = {**LATER_RUN_ENDED, "restartContinuationOfRunId": FIRST_RUN_ID}
+
+
+@pytest.mark.parametrize(
+    ("items", "expected_status"),
+    [
+        pytest.param([], ledger.STATUS_FINISHED, id="t3-restart"),
+        pytest.param(
+            [{"id": "interrupt", "runId": FIRST_RUN_ID, "type": "run_interrupt_request"}],
+            ledger.STATUS_FAILED,
+            id="user-stop",
+        ),
+    ],
+)
+def test_cancelled_run_waits_for_restart_continuation_unless_user_stopped_it(
+    t3_server, follow_ups, ledger_path, items, expected_status
+):
+    write_send_result(t3_server, 1, error="cancelled")
+    follow_ups[:] = [
+        projection(*items, runs=[SERVER_STOP_CANCELLED_RUN], sessions=[READY_SESSION]),
+        projection(
+            *items,
+            later_run_message(LATER_REPLY),
+            runs=[SERVER_STOP_CANCELLED_RUN, RESTART_CONTINUATION_RUN],
+            sessions=[READY_SESSION],
+        ),
+    ]
+
+    task = run_t3_task(ledger_path)
+
+    assert task["status"] == expected_status

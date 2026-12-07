@@ -283,9 +283,7 @@ def follow_answered_questions(
         if is_question_new:
             review.auto_pickup_task(task_id)
         outcome = t3.watch_waiting_thread(task_id, tasks[task_id])
-        if outcome is None:
-            return returncode
-        if outcome.is_watch_lost:
+        if outcome is None or outcome.is_watch_lost:
             return returncode
         returncode = record_outcome(task_id, tasks[task_id], outcome)
         is_question_new = True
@@ -355,57 +353,34 @@ def drain_succeeded_task(task_id: str, session_id: str) -> None:
         locks.release_run_lock(run_lock_file, session_id)
 
 
-def resume_waiting_task(task_id: str, session_id: str) -> int:
+def resume_t3_task(task_id: str, session_id: str) -> int:
     with ledger.locked_tasks():
         run_lock_file = locks.acquire_run_lock(session_id)
     if run_lock_file is None:
         return 0
     try:
         tasks = ledger.load_tasks()
-        if not t3.is_session_waiting_for_answer(tasks, task_id, session_id):
-            return 0
-        directory_lock_file = locks.acquire_task_directory_lock(tasks[task_id])
-        if directory_lock_file is None:
-            return 0
-        try:
-            returncode = follow_answered_questions(task_id, session_id, 0, is_question_new=False)
-            gates.run_pending_gate(task_id)
-        finally:
-            locks.release_lock(directory_lock_file)
-        tasks = ledger.load_tasks()
-        if ledger.is_session_running(tasks, task_id, session_id) or (
-            t3.is_session_waiting_for_answer(tasks, task_id, session_id)
+        is_waiting_for_answer = t3.is_session_waiting_for_answer(tasks, task_id, session_id)
+        if not is_waiting_for_answer and not t3.is_session_watch_resumable(
+            tasks, task_id, session_id
         ):
-            return returncode
-        settle_and_drain_dependents(task_id, session_id)
-        return returncode
-    finally:
-        locks.release_run_lock(run_lock_file, session_id)
-
-
-def resume_running_task(task_id: str, session_id: str) -> int:
-    with ledger.locked_tasks():
-        run_lock_file = locks.acquire_run_lock(session_id)
-    if run_lock_file is None:
-        return 0
-    try:
-        tasks = ledger.load_tasks()
-        if not t3.is_session_watch_resumable(tasks, task_id, session_id):
             return 0
         directory_lock_file = locks.acquire_task_directory_lock(tasks[task_id])
         if directory_lock_file is None:
             return 0
         try:
-            outcome = t3.watch_running_thread(task_id, tasks[task_id])
-            returncode = (
-                0
-                if outcome is None
-                else record_outcome_unless_watch_lost(task_id, tasks[task_id], outcome)
-            )
+            returncode = 0
+            if not is_waiting_for_answer:
+                outcome = t3.watch_running_thread(task_id, tasks[task_id])
+                if outcome is not None:
+                    returncode = record_outcome_unless_watch_lost(task_id, tasks[task_id], outcome)
             returncode = follow_answered_questions(
-                task_id, session_id, returncode, is_question_new=True
+                task_id, session_id, returncode, is_question_new=not is_waiting_for_answer
             )
-            if ledger.is_session_running(ledger.load_tasks(), task_id, session_id):
+            tasks = ledger.load_tasks()
+            if ledger.is_session_running(tasks, task_id, session_id) or (
+                t3.is_session_waiting_for_answer(tasks, task_id, session_id)
+            ):
                 return returncode
             gates.run_pending_gate(task_id)
         finally:
@@ -418,10 +393,10 @@ def resume_running_task(task_id: str, session_id: str) -> int:
 
 def execute_or_drain_task(task_id: str, session_id: str) -> int:
     tasks = ledger.load_tasks()
-    if t3.is_session_waiting_for_answer(tasks, task_id, session_id):
-        return resume_waiting_task(task_id, session_id)
-    if t3.is_session_watch_resumable(tasks, task_id, session_id):
-        return resume_running_task(task_id, session_id)
+    if t3.is_session_waiting_for_answer(
+        tasks, task_id, session_id
+    ) or t3.is_session_watch_resumable(tasks, task_id, session_id):
+        return resume_t3_task(task_id, session_id)
     task = tasks.get(task_id)
     if (
         task is None

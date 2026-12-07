@@ -24,6 +24,8 @@ EFFORT_ARGUMENT = "--effort"
 PERMISSION_MODE_ARGUMENT = "--permission-mode"
 SUPPORTED_ARGUMENTS = {PROVIDER_ARGUMENT, MODEL_ARGUMENT, EFFORT_ARGUMENT, PERMISSION_MODE_ARGUMENT}
 PROJECTION_POLL_SECONDS = 2
+RESTART_CONTINUATION_WAIT_SECONDS = 300
+RUN_INTERRUPT_REQUEST_ITEM_TYPE = "run_interrupt_request"
 ANSWER_POLL_SECONDS = 10
 TOKEN_REISSUE_SECONDS = 60 * 60
 EXIT_WAITING_FOR_ANSWER = 2
@@ -446,6 +448,17 @@ def has_active_run(run: ledger.JsonObject | None) -> bool:
     return run is not None and run.get("status") not in TERMINAL_RUN_STATUSES
 
 
+def is_cancelled_by_server_stop(
+    projection: ledger.JsonObject, run: ledger.JsonObject | None
+) -> bool:
+    if run is None or run.get("status") != t3_code.CANCELLED_RUN_STATUS:
+        return False
+    return not any(
+        item.get("type") == RUN_INTERRUPT_REQUEST_ITEM_TYPE and item.get("runId") == run.get("id")
+        for item in json_objects(projection.get("turnItems"))
+    )
+
+
 def has_unfinished_subagent_work(
     projection: ledger.JsonObject, run: ledger.JsonObject | None
 ) -> bool:
@@ -540,6 +553,7 @@ def wait_for_quiet_thread(
 ) -> common.RunOutcome | None:
     # T3 Code runs a subagent's follow-up in a new run, which `thread send --wait` doesn't follow.
     # Without a send outcome, the latest run's outcome is the result.
+    continuation_deadline: float | None = None
     while True:
         if projection is not None:
             if is_sent_run_cancelled_before_start(projection, watcher):
@@ -548,6 +562,12 @@ def wait_for_quiet_thread(
             if is_request_pending(projection):
                 return waiting_outcome(last_reply(projection, run))
             is_active = has_active_run(run)
+            # T3 Code cancels unfinished runs when its server stops or starts, then continues
+            # them in a new run if its continue-after-restart setting is on.
+            if is_cancelled_by_server_stop(projection, run):
+                if continuation_deadline is None:
+                    continuation_deadline = time.monotonic() + RESTART_CONTINUATION_WAIT_SECONDS
+                is_active = time.monotonic() < continuation_deadline
             if not is_active and not has_unfinished_subagent_work(projection, run):
                 return latest_run_outcome(outcome, projection, run, watcher)
             if not is_active and is_session_ended(projection):

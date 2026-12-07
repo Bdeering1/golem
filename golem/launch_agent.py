@@ -204,6 +204,7 @@ def has_pending_tasks(tasks: ledger.Tasks) -> bool:
             task["status"] == ledger.STATUS_WAITING
             and (parent := tasks.get(task.get("after", ""))) is not None
             and chains.can_start_dependents(parent)
+            and not chains.has_running_dependent(tasks, task.get("after", ""))
         )
         for task in tasks.values()
     )
