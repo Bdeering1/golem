@@ -20,7 +20,7 @@ from golem import (
     task_setup,
     thread_settling,
 )
-from golem.backends import claude_hooks, common, registry
+from golem.backends import claude_hooks, common, registry, t3
 from golem.worktrees import branch_pull_requests, git, task_directories
 
 MAX_USAGE_LIMIT_RESUMES = 2
@@ -153,19 +153,22 @@ def claim_task(
     task_directories.record_resolved_worktree(
         task, worktree, is_worktree_pending=is_worktree_pending
     )
-    if recorded is None and worktree is not None:
+    if worktree is not None and (recorded is None or recorded[0] != worktree):
         repository = git.git_common_directory(task["cwd"])
         if repository is not None:
-            if task.get("worktree_pending") is True:
-                task_directories.record_worktree_resource(
-                    worktrees,
-                    worktree,
-                    session_id,
-                    owner=task_directories.WORKTREE_OWNER_GOLEM,
-                    repository=repository,
-                )
-            else:
-                task_directories.record_worktree_resource(worktrees, worktree, session_id)
+            is_golem_owned = (
+                task.get("worktree_pending") is True
+                and task_directories.named_codex_worktree_directory_name(task) is None
+            )
+            task_directories.record_worktree_resource(
+                worktrees,
+                worktree,
+                session_id,
+                owner=task_directories.WORKTREE_OWNER_GOLEM
+                if is_golem_owned
+                else task_directories.WORKTREE_OWNER_EXTERNAL,
+                repository=repository,
+            )
     task_directories.clear_worktree_release(tasks, worktrees, task)
     progress_log.progress_path(session_id).parent.mkdir(parents=True, exist_ok=True)
     progress_log.progress_path(session_id).touch()
@@ -224,6 +227,10 @@ def execute_task(task_id: str, task: ledger.Task, lock_file_descriptors: tuple[i
     if outcome.working_directory is not None and outcome.working_directory != task["cwd"]:
         record_worktree(task_id, outcome.working_directory)
     clear_recorded_worktree_pending(task_id)
+    return record_outcome(task_id, task, outcome)
+
+
+def record_outcome(task_id: str, task: ledger.Task, outcome: common.RunOutcome) -> int:
     usage_limit_resume_count = task.get("usage_limit_resume_count", 0)
     if (
         outcome.is_usage_limit
@@ -258,6 +265,26 @@ def execute_task(task_id: str, task: ledger.Task, lock_file_descriptors: tuple[i
     return outcome.returncode
 
 
+def follow_answered_questions(
+    task_id: str, session_id: str, returncode: int, *, is_question_new: bool
+) -> int:
+    while t3.is_session_waiting_for_answer(tasks := ledger.load_tasks(), task_id, session_id):
+        if is_question_new:
+            review.auto_pickup_task(task_id)
+        outcome = t3.watch_waiting_thread(task_id, tasks[task_id])
+        if outcome is None:
+            return returncode
+        returncode = record_outcome(task_id, tasks[task_id], outcome)
+        is_question_new = True
+    return returncode
+
+
+def settle_and_drain_dependents(task_id: str, session_id: str) -> None:
+    thread_settling.mark_parent_of_succeeded_task(task_id)
+    thread_settling.settle_pending_threads()
+    drain_dependents(task_id, session_id)
+
+
 def execute_claimed_task(
     task_id: str,
     task: ledger.Task,
@@ -276,12 +303,13 @@ def execute_claimed_task(
                     task,
                     (run_lock_file.fileno(), directory_lock_file.fileno()),
                 )
+                returncode = follow_answered_questions(
+                    task_id, task["session_id"], returncode, is_question_new=True
+                )
                 gates.run_pending_gate(task_id)
         finally:
             locks.release_lock(directory_lock_file)
-        thread_settling.mark_parent_of_succeeded_task(task_id)
-        thread_settling.settle_pending_threads()
-        drain_dependents(task_id, task["session_id"])
+        settle_and_drain_dependents(task_id, task["session_id"])
         return returncode
     finally:
         locks.release_run_lock(run_lock_file, task["session_id"])
@@ -307,15 +335,41 @@ def drain_succeeded_task(task_id: str, session_id: str) -> None:
     try:
         if not gates.run_pending_gate_under_directory_lock(task_id):
             return
-        thread_settling.mark_parent_of_succeeded_task(task_id)
-        thread_settling.settle_pending_threads()
-        drain_dependents(task_id, session_id)
+        settle_and_drain_dependents(task_id, session_id)
+    finally:
+        locks.release_run_lock(run_lock_file, session_id)
+
+
+def resume_waiting_task(task_id: str, session_id: str) -> int:
+    with ledger.locked_tasks():
+        run_lock_file = locks.acquire_run_lock(session_id)
+    if run_lock_file is None:
+        return 0
+    try:
+        tasks = ledger.load_tasks()
+        if not t3.is_session_waiting_for_answer(tasks, task_id, session_id):
+            return 0
+        directory_lock_file = locks.acquire_task_directory_lock(tasks[task_id])
+        if directory_lock_file is None:
+            return 0
+        try:
+            returncode = follow_answered_questions(task_id, session_id, 0, is_question_new=False)
+            gates.run_pending_gate(task_id)
+        finally:
+            locks.release_lock(directory_lock_file)
+        if t3.is_session_waiting_for_answer(ledger.load_tasks(), task_id, session_id):
+            return returncode
+        settle_and_drain_dependents(task_id, session_id)
+        return returncode
     finally:
         locks.release_run_lock(run_lock_file, session_id)
 
 
 def execute_or_drain_task(task_id: str, session_id: str) -> int:
-    task = ledger.load_tasks().get(task_id)
+    tasks = ledger.load_tasks()
+    if t3.is_session_waiting_for_answer(tasks, task_id, session_id):
+        return resume_waiting_task(task_id, session_id)
+    task = tasks.get(task_id)
     if (
         task is None
         or task["session_id"] != session_id

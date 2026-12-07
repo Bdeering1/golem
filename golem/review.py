@@ -2,9 +2,13 @@ import os
 import subprocess
 import sys
 from datetime import UTC, datetime
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    import io
 
 from golem import accounts, chains, ledger, locks, t3_code
-from golem.backends import registry
+from golem.backends import registry, t3
 from golem.clients import client_registry
 from golem.worktrees import task_directories
 
@@ -22,6 +26,26 @@ def open_app_and_record_opening(
                 current_task["t3_code_thread_id"] = t3_code_thread_id
             current_task["opened_at"] = datetime.now(UTC).isoformat()
     return 0
+
+
+def pickup_directory_lock(
+    task_id: str, task: ledger.Task, directory: str
+) -> io.TextIOWrapper | None:
+    directory_lock_file = locks.acquire_lock(locks.directory_lock_path(directory))
+    if directory_lock_file is not None:
+        return directory_lock_file
+    if task.get("status") == ledger.STATUS_RUNNING:
+        raise SystemExit(
+            f"golem: task is running: {task_id}; use golem watch {task_id} to follow it"
+        )
+    if not t3.is_waiting_for_answer(task):
+        raise SystemExit(f"golem: directory is busy: {directory}")
+    return None
+
+
+def release_held_lock(lock_file: io.TextIOWrapper | None) -> None:
+    if lock_file is not None:
+        locks.release_lock(lock_file)
 
 
 def pickup(
@@ -52,24 +76,18 @@ def pickup(
             raise SystemExit(f"golem: task has not started: {task_id}")
         task_directories.reject_missing_worktree(task, worktrees)
         directory = ledger.directory_to_lock(task, task.get("worktree"))
-        directory_lock_file = locks.acquire_lock(locks.directory_lock_path(directory))
-        if directory_lock_file is None and task.get("status") == ledger.STATUS_RUNNING:
-            raise SystemExit(
-                f"golem: task is running: {task_id}; use golem watch {task_id} to follow it"
-            )
-        if directory_lock_file is None:
-            raise SystemExit(f"golem: directory is busy: {directory}")
+        directory_lock_file = pickup_directory_lock(task_id, task, directory)
         backend = registry.task_backend(task)
         conversation_id = backend.conversation_id(task)
         if conversation_id is None:
-            locks.release_lock(directory_lock_file)
+            release_held_lock(directory_lock_file)
             raise SystemExit(f"golem: task has no {backend.NAME} conversation: {task_id}")
         task_directories.clear_worktree_release(tasks, worktrees, task)
         if client.is_terminal:
             task["opened_at"] = datetime.now(UTC).isoformat()
         cwd = ledger.task_directory(task)
     if not client.is_terminal:
-        locks.release_lock(directory_lock_file)
+        release_held_lock(directory_lock_file)
         if client.name == client_registry.CLAUDE_DESKTOP_CLIENT and "account" in task:
             print(
                 f"golem: {task_id} continues on the Claude desktop app's sign-in", file=sys.stderr
@@ -85,11 +103,11 @@ def pickup(
             client.command(task, conversation_id, list(agent_args)),
             cwd=cwd,
             env=environment,
-            pass_fds=(directory_lock_file.fileno(),),
+            pass_fds=() if directory_lock_file is None else (directory_lock_file.fileno(),),
             check=False,
         ).returncode
     finally:
-        locks.release_lock(directory_lock_file)
+        release_held_lock(directory_lock_file)
 
 
 def pickup_all(client_name: str | None, default_clients: dict[str, str]) -> int:

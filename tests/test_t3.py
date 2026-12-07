@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from golem import cli, ledger, progress_log, spawn, t3_code
+from golem import cli, launch_agent, ledger, locks, progress_log, spawn, t3_code
 from golem.backends import claude, common, t3
 from tests import support, t3_support
 
@@ -70,6 +70,26 @@ ENDED_SUBAGENT = {
     "updatedAt": SUBAGENT_ENDED_AT,
 }
 MAX_FOLLOW_UP_SLEEPS = 20
+QUESTION = "Which branch?"
+ANSWERED_REPLY = "pushed to the branch you chose"
+PENDING_REQUEST = {"id": "request", "status": "pending"}
+QUESTION_RUN = {"id": FIRST_RUN_ID, "ordinal": 1, "status": "waiting", "startedAt": STARTED_AT}
+QUESTION_ITEM = {
+    "id": "question",
+    "runId": FIRST_RUN_ID,
+    "status": "completed",
+    "type": "assistant_message",
+    "text": QUESTION,
+    "completedAt": "2020-01-01T10:00:00.000Z",
+}
+ANSWERED_ITEM = {
+    "id": "answered",
+    "runId": FIRST_RUN_ID,
+    "status": "completed",
+    "type": "assistant_message",
+    "text": ANSWERED_REPLY,
+    "completedAt": FIRST_RUN_ENDED_AT,
+}
 CLAUDE_TRANSCRIPT = f".claude/projects/project/{NATIVE_SESSION_ID}.jsonl"
 CODEX_TRANSCRIPT = (
     f".codex/sessions/2030/01/01/rollout-2030-01-01T10-00-00-{NATIVE_SESSION_ID}.jsonl"
@@ -125,7 +145,7 @@ def follow_ups(t3_server, monkeypatch):
     sleep_count = 0
 
     def bounded_sleep(seconds: float) -> None:
-        if seconds != t3.PROJECTION_POLL_SECONDS:
+        if seconds not in {t3.PROJECTION_POLL_SECONDS, t3.ANSWER_POLL_SECONDS}:
             return
         nonlocal sleep_count
         sleep_count += 1
@@ -264,33 +284,149 @@ def test_failed_run_fails_task_with_t3_code_error(t3_server, ledger_path):
     assert task["result"] == "Claude Agent CLI was not found on PATH"
 
 
-def test_run_waiting_for_answer_stops_task_until_continue(
-    t3_server, ledger_path, fake_commands, monkeypatch
-):
-    executors = []
-    monkeypatch.setattr(
-        spawn, "start_task_executor", lambda task_id, _task, **_: executors.append(task_id)
+def question_projection(*items: object, run_status="waiting", is_pending=True):
+    run = {**QUESTION_RUN, "status": run_status}
+    if run_status == "completed":
+        run["completedAt"] = FIRST_RUN_ENDED_AT
+    return projection(QUESTION_ITEM, *items, runs=[run], sessions=[READY_SESSION]) | {
+        "runtimeRequests": [{**PENDING_REQUEST, "status": "pending" if is_pending else "resolved"}]
+    }
+
+
+ANSWERED_PROJECTIONS = [
+    question_projection(run_status="running", is_pending=False),
+    question_projection(ANSWERED_ITEM, run_status="completed", is_pending=False),
+]
+
+
+def write_waiting_task(ledger_path):
+    support.write_task(
+        ledger_path,
+        ledger.STATUS_BLOCKED,
+        backend=ledger.BACKEND_T3,
+        gate_stop_reason=t3.WAITING_FOR_ANSWER_REASON,
+        t3_code_thread_id=f"golem:t3:{support.TASK_ID}-session",
     )
-    write_send_result(t3_server, t3.EXIT_WAITING_FOR_ANSWER, reply="Which branch?")
+
+
+def test_question_answered_before_run_completes_finishes_task_and_starts_follow_ups(
+    t3_server, follow_ups, ledger_path, fake_commands, monkeypatch
+):
+    write_send_result(t3_server, t3.EXIT_WAITING_FOR_ANSWER, reply=QUESTION)
+    follow_ups[:] = [question_projection()]
+    (t3_server.home / "thread-present").touch()
     cli.main(
         [
-            *["run", support.PARENT_PROMPT, "--backend", "t3", "--now"],
+            *["run", support.PARENT_PROMPT, "--backend", "t3", "--now", "--auto-pickup"],
             *["--then", support.CHILD_PROMPT],
         ]
     )
+    sleeps = []
+    blocked_open_args = []
+
+    def answer_question() -> None:
+        parent = support.read_task(ledger_path, support.PARENT_ID)
+        sleeps.append((parent["status"], parent.get("gate_stop_reason")))
+        if parent["status"] == ledger.STATUS_BLOCKED:
+            blocked_open_args.append(fake_commands["open-args"].read_text(encoding="utf-8"))
+            write_send_result(t3_server, 0, reply=T3_REPLY)
+            follow_ups[:] = ANSWERED_PROJECTIONS
+
+    act_after_each_poll(monkeypatch, answer_question)
 
     parent = execute(ledger_path, support.PARENT_ID)
 
-    assert parent["status"] == ledger.STATUS_BLOCKED
-    assert parent["gate_stop_reason"] == t3.WAITING_FOR_ANSWER_REASON
-    assert support.read_task(ledger_path, support.CHILD_ID)["status"] == ledger.STATUS_WAITING
-    assert support.logged_osascript_calls(fake_commands)[-1][-2:] == [
-        f"golem: {support.PARENT_ID} blocked",
-        t3.WAITING_FOR_ANSWER_REASON,
+    blocked_index = sleeps.index((ledger.STATUS_BLOCKED, t3.WAITING_FOR_ANSWER_REASON))
+    assert (ledger.STATUS_RUNNING, None) in sleeps[blocked_index:]
+    assert [f"golem: {support.PARENT_ID} blocked", t3.WAITING_FOR_ANSWER_REASON] in [
+        call[-2:] for call in support.logged_osascript_calls(fake_commands)
     ]
-    assert cli.main(["continue", support.PARENT_ID]) == 0
-    assert support.read_task(ledger_path, support.PARENT_ID)["status"] == ledger.STATUS_FINISHED
-    assert executors == [support.PARENT_ID]
+    assert t3_support.thread_link(t3.conversation_id(parent)) in blocked_open_args[0]
+    assert parent["status"] == ledger.STATUS_FINISHED
+    assert parent["result"] == ANSWERED_REPLY
+    assert "gate_stop_reason" not in parent
+    assert support.read_task(ledger_path, support.CHILD_ID)["status"] == ledger.STATUS_FINISHED
+    progress = progress_log.progress_path(parent["session_id"]).read_text(encoding="utf-8")
+    assert progress.count(QUESTION) == 1
+    assert ANSWERED_REPLY in progress
+
+
+def test_launch_agent_resumes_lost_watch_on_waiting_task(
+    server, installed_launch_agent, ledger_path, monkeypatch
+):
+    write_waiting_task(ledger_path)
+    progress_path = progress_log.progress_path(support.read_task(ledger_path)["session_id"])
+    progress_path.parent.mkdir(parents=True, exist_ok=True)
+    progress_path.write_text(f"{QUESTION}\n", encoding="utf-8")
+    in_progress_item = {
+        **ANSWERED_ITEM,
+        "status": "running",
+        "completedAt": None,
+        "updatedAt": QUESTION_ITEM["completedAt"],
+    }
+    server.projections[:] = [
+        question_projection(in_progress_item, run_status="running", is_pending=False)
+    ]
+    started_task_ids = []
+    monkeypatch.setattr(
+        spawn, "start_task_executor", lambda task_id, _task, **_: started_task_ids.append(task_id)
+    )
+    act_after_each_poll(
+        monkeypatch, lambda: server.projections.__setitem__(0, ANSWERED_PROJECTIONS[-1])
+    )
+
+    launch_agent.run_launch_agent_pass()
+
+    assert started_task_ids == [support.TASK_ID]
+    task = execute(ledger_path)
+    assert task["status"] == ledger.STATUS_FINISHED
+    assert task["result"] == ANSWERED_REPLY
+    assert progress_path.read_text(encoding="utf-8") == f"{QUESTION}\n{ANSWERED_REPLY}\n"
+
+
+def test_continue_refuses_task_waiting_for_answer(ledger_path):
+    write_waiting_task(ledger_path)
+    tasks = support.read_tasks(ledger_path)
+
+    with pytest.raises(SystemExit, match="waiting for an answer in T3 Code"):
+        cli.main(["continue", support.TASK_ID, "--force"])
+
+    assert support.read_tasks(ledger_path) == tasks
+
+
+def test_cancel_while_question_pending_stops_watch(t3_server, follow_ups, ledger_path, monkeypatch):
+    write_send_result(t3_server, t3.EXIT_WAITING_FOR_ANSWER, reply=QUESTION)
+    follow_ups[:] = [question_projection()]
+
+    def cancel_when_blocked() -> None:
+        if support.read_task(ledger_path)["status"] == ledger.STATUS_BLOCKED:
+            assert cli.main(["cancel", support.TASK_ID]) == 0
+
+    act_after_each_poll(monkeypatch, cancel_when_blocked)
+
+    task = run_t3_task(ledger_path)
+
+    assert task["status"] == ledger.STATUS_CANCELLED
+
+
+def test_unreadable_thread_while_question_pending_stops_watch(
+    t3_server, follow_ups, ledger_path, monkeypatch
+):
+    write_send_result(t3_server, t3.EXIT_WAITING_FOR_ANSWER, reply=QUESTION)
+    follow_ups[:] = [question_projection()]
+
+    def lose_thread_when_blocked() -> None:
+        if support.read_task(ledger_path)["status"] == ledger.STATUS_BLOCKED:
+            follow_ups[:] = [t3_code.T3CodeError("thread not found")]
+
+    act_after_each_poll(monkeypatch, lose_thread_when_blocked)
+
+    task = run_t3_task(ledger_path)
+
+    assert task["gate_stop_reason"] == t3.WAITING_FOR_ANSWER_REASON
+    directory_lock_file = locks.acquire_task_directory_lock(task)
+    assert directory_lock_file is not None
+    locks.release_lock(directory_lock_file)
 
 
 def test_usage_limit_resumes_same_thread_at_reported_reset(t3_server, ledger_path, monkeypatch):
@@ -499,7 +635,7 @@ def test_send_cancelled_before_it_starts_fails_task(t3_server, follow_ups, ledge
     assert task["status"] == ledger.STATUS_FAILED
 
 
-def test_question_in_later_run_blocks_task(t3_server, follow_ups, ledger_path):
+def test_question_in_later_run_blocks_task(t3_server, follow_ups, ledger_path, monkeypatch):
     follow_ups[:] = [
         projection(
             ENDED_SUBAGENT,
@@ -507,14 +643,22 @@ def test_question_in_later_run_blocks_task(t3_server, follow_ups, ledger_path):
             runs=[FIRST_RUN_ENDED, {**LATER_RUN, "status": "waiting"}],
             sessions=[READY_SESSION],
         )
-        | {"runtimeRequests": [{"id": "request", "status": "pending"}]}
+        | {"runtimeRequests": [PENDING_REQUEST]}
     ]
+    blocked_tasks = []
 
-    task = run_t3_task(ledger_path)
+    def cancel_blocked_task() -> None:
+        task = support.read_task(ledger_path)
+        if task["status"] == ledger.STATUS_BLOCKED:
+            blocked_tasks.append(task)
+            assert cli.main(["cancel", support.TASK_ID]) == 0
 
-    assert task["status"] == ledger.STATUS_BLOCKED
-    assert task["gate_stop_reason"] == t3.WAITING_FOR_ANSWER_REASON
-    assert task["result"] == LATER_REPLY
+    act_after_each_poll(monkeypatch, cancel_blocked_task)
+
+    run_t3_task(ledger_path)
+
+    assert blocked_tasks[0]["gate_stop_reason"] == t3.WAITING_FOR_ANSWER_REASON
+    assert blocked_tasks[0]["result"] == LATER_REPLY
 
 
 def act_after_each_poll(monkeypatch, action):
@@ -522,7 +666,8 @@ def act_after_each_poll(monkeypatch, action):
 
     def sleep_then_act(seconds: float) -> None:
         fixture_sleep(seconds)
-        action()
+        if seconds in {t3.PROJECTION_POLL_SECONDS, t3.ANSWER_POLL_SECONDS}:
+            action()
 
     monkeypatch.setattr(time, "sleep", sleep_then_act)
 
