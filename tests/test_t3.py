@@ -69,6 +69,7 @@ ENDED_SUBAGENT = {
     "completedAt": SUBAGENT_ENDED_AT,
     "updatedAt": SUBAGENT_ENDED_AT,
 }
+USER_MESSAGE_ITEM = {"id": "prompt", "runId": FIRST_RUN_ID, "type": "user_message"}
 MAX_FOLLOW_UP_SLEEPS = 20
 QUESTION = "Which branch?"
 ANSWERED_REPLY = "pushed to the branch you chose"
@@ -609,6 +610,63 @@ def test_background_subagent_keeps_task_running_until_the_later_run_ends(
 
     assert task["status"] == ledger.STATUS_FINISHED
     assert task["result"] == LATER_REPLY
+
+
+def hold_thread_open_across_polls(follow_ups):
+    follow_ups[:] = [
+        projection(RUNNING_SUBAGENT, runs=[FIRST_RUN_ENDED], sessions=[READY_SESSION]),
+        projection(
+            USER_MESSAGE_ITEM, RUNNING_SUBAGENT, runs=[FIRST_RUN_ENDED], sessions=[READY_SESSION]
+        ),
+        projection(
+            USER_MESSAGE_ITEM,
+            ENDED_SUBAGENT,
+            later_run_message(LATER_REPLY),
+            runs=[FIRST_RUN_ENDED, LATER_RUN_ENDED],
+            sessions=[READY_SESSION],
+        ),
+    ]
+
+
+def test_new_thread_gets_one_generated_title_request(
+    t3_server, follow_ups, ledger_path, monkeypatch
+):
+    hold_thread_open_across_polls(follow_ups)
+    served_projections = []
+    requested_after = []
+
+    def record_projection(origin, token, thread_id) -> dict:
+        served_projections.append(t3_server.thread_projection(origin, token, thread_id))
+        return served_projections[-1]
+
+    def record_title_request(origin, token, command) -> dict:
+        if command.get("regenerateTitle"):
+            requested_after.append(served_projections[-1])
+        return t3_server.dispatch_command_exit(origin, token, command)
+
+    monkeypatch.setattr(t3_code, "thread_projection", record_projection)
+    monkeypatch.setattr(t3_code, "dispatch_command_exit", record_title_request)
+
+    task = run_t3_task(ledger_path)
+
+    assert task["status"] == ledger.STATUS_FINISHED
+    assert t3_support.sent_commands(t3_server)[-1] == {
+        "type": "thread.metadata.update",
+        "threadId": t3.conversation_id(task),
+        "regenerateTitle": True,
+    }
+    assert len(requested_after) == 1
+    assert USER_MESSAGE_ITEM in requested_after[0]["turnItems"]
+
+
+def test_reused_thread_keeps_its_title(t3_server, follow_ups, ledger_path):
+    (t3_server.home / "thread-present").touch()
+    hold_thread_open_across_polls(follow_ups)
+
+    task = run_t3_task(ledger_path)
+
+    assert task["status"] == ledger.STATUS_FINISHED
+    assert t3_server.commands == []
 
 
 def test_send_cancelled_before_it_starts_fails_task(t3_server, follow_ups, ledger_path):
