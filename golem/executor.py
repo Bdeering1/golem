@@ -212,6 +212,9 @@ def claim_next_dependent(
 def drain_dependents(task_id: str, session_id: str) -> None:
     while next_dependent := claim_next_dependent(task_id, session_id):
         execute_claimed_task(*next_dependent)
+        dependent_id, dependent, *_ = next_dependent
+        if ledger.is_session_running(ledger.load_tasks(), dependent_id, dependent["session_id"]):
+            break
     review.auto_pickup_task(task_id)
     drained_task = ledger.load_tasks().get(task_id)
     if drained_task is not None:
@@ -282,9 +285,9 @@ def follow_answered_questions(
         outcome = t3.watch_waiting_thread(task_id, tasks[task_id])
         if outcome is None:
             return returncode
-        returncode = record_outcome_unless_watch_lost(task_id, tasks[task_id], outcome)
         if outcome.is_watch_lost:
             return returncode
+        returncode = record_outcome(task_id, tasks[task_id], outcome)
         is_question_new = True
     return returncode
 

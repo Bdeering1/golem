@@ -803,11 +803,18 @@ def test_t3_code_quitting_during_run_keeps_task_running_until_resumed(
     t3_server, follow_ups, ledger_path, monkeypatch
 ):
     follow_ups[:] = [projection(RUNNING_SUBAGENT, runs=[FIRST_RUN_ENDED], sessions=[READY_SESSION])]
-    act_after_each_poll(monkeypatch, lambda: t3_server.runtime_path.unlink(missing_ok=True))
+    is_quitting = [True]
+
+    def quit_t3_code() -> None:
+        if is_quitting[0]:
+            t3_server.runtime_path.unlink(missing_ok=True)
+
+    act_after_each_poll(monkeypatch, quit_t3_code)
 
     task = run_t3_task(ledger_path)
 
     assert task["status"] == ledger.STATUS_RUNNING
+    is_quitting[0] = False
     t3_server.mark_running()
     follow_ups[:] = [
         projection(
