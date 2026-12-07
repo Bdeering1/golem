@@ -30,6 +30,7 @@ install_uv() {
 }
 
 main() {
+    user_path=$PATH
     app=ask
     is_yes=false
     for argument in "$@"; do
@@ -68,8 +69,17 @@ main() {
     step "install golem $release_tag" uv tool install --reinstall "git+https://github.com/$REPOSITORY@$release_tag"
     tool_bin=$(uv tool dir --bin) || fail "failed to find uv's tool directory"
     # uv tool update-shell edits nothing when the directory is already on this script's PATH.
-    say "add golem to PATH in new shells"
-    uv tool update-shell || say "warning: if golem is missing in a new shell, add $tool_bin to PATH"
+    # It also fails when the shell config already has the directory but this terminal doesn't.
+    say "add golem to PATH for new terminals"
+    if ! update_output=$(uv tool update-shell 2>&1); then
+        case $update_output in
+            *already\ up-to-date*) ;;
+            *)
+                printf '%s\n' "$update_output" >&2
+                say "warning: uv could not add $tool_bin to PATH in your shell config. Add it yourself so new terminals find golem"
+                ;;
+        esac
+    fi
     PATH="$tool_bin:$PATH"
     step "install the launch agent" golem agent install
 
@@ -88,6 +98,10 @@ main() {
         say "gh is optional; golem uses it for PR status. Install it from https://cli.github.com/"
     fi
     say "done"
+    case ":$user_path:" in
+        *":$tool_bin:"*) ;;
+        *) say "open a new terminal to use golem, or run this in the current one: export PATH=\"$tool_bin:\$PATH\"" ;;
+    esac
 }
 
 main "$@"

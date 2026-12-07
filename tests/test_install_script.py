@@ -13,9 +13,13 @@ FAKES = {
     "uname": 'printf "%s\\n" "$INSTALL_UNAME"',
     "curl": 'case "$*" in *astral.sh*) printf "%s\\n" "$INSTALL_UV_INSTALLER" ;;'
     ' *) printf "%s" "$INSTALL_RELEASES" ;; esac',
-    "uv": 'case "$*" in "tool dir --bin") printf "%s\\n" "$INSTALL_TOOL_BIN" ;;'
-    ' "tool update-shell") case ":$PATH:" in *":$INSTALL_TOOL_BIN:"*) ;;'
-    ' *) printf "%s\\n" "$INSTALL_TOOL_BIN" >> "$HOME/.zshenv" ;; esac ;; esac',
+    "uv": """case "$*" in
+    "tool dir --bin") printf "%s\\n" "$INSTALL_TOOL_BIN" ;;
+    "tool update-shell")
+        case ":$PATH:" in *":$INSTALL_TOOL_BIN:"*) exit 0 ;; esac
+        [ -e "$HOME/.zshenv" ] && echo "error: not in PATH, but already up-to-date" >&2 && exit 2
+        printf "%s\\n" "$INSTALL_TOOL_BIN" >> "$HOME/.zshenv" ;;
+esac""",
     "golem": '[ "$1" = "$INSTALL_FAILING_GOLEM_COMMAND" ] && exit 1; exit 0',
 }
 
@@ -136,3 +140,19 @@ def test_missing_uv_installs_uv_then_latest_golem_on_new_shell_path(
         in commands_run(install_environment)
     )
     assert (tmp_path / ".zshenv").exists() is is_uv_install_dir_set
+
+
+@pytest.mark.parametrize("is_tool_bin_on_user_path", [True, False])
+def test_rerun_tells_how_to_reach_golem_only_when_needed(
+    install_environment, is_tool_bin_on_user_path
+):
+    tool_bin = install_environment["INSTALL_TOOL_BIN"]
+    if is_tool_bin_on_user_path:
+        install_environment["PATH"] += f":{tool_bin}"
+
+    run_without_terminal(install_environment, "--no-app")
+    result = run_without_terminal(install_environment, "--no-app")
+
+    assert result.returncode == 0, result.stderr
+    assert "warning" not in result.stdout
+    assert (f'export PATH="{tool_bin}:$PATH"' in result.stdout) is not is_tool_bin_on_user_path
