@@ -40,5 +40,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
-          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "$TAG" --notes ""
-          gh release upload "$TAG" Golem.app.tar.gz Golem.app.tar.gz.sha256 --clobber
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" Golem.app.tar.gz Golem.app.tar.gz.sha256 --clobber
+          else
+            gh release create "$TAG" Golem.app.tar.gz Golem.app.tar.gz.sha256 --title "$TAG" --notes ""
+          fi
