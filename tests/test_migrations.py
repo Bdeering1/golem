@@ -10,7 +10,7 @@ GATE_REASON = "tests failed"
 
 def rename_gate_reason(state_files: ledger.StateFiles) -> None:
     for value in state_files["tasks.json"].values():
-        if task := ledger.json_object(value):
+        if (task := ledger.json_object(value)) and "gate_reason" in task:
             task["gate_stop_reason"] = task.pop("gate_reason")
 
 
@@ -35,7 +35,7 @@ def test_locked_ledger_applies_only_pending_migrations(monkeypatch, ledger_path)
 
 def test_state_newer_than_golem_is_refused(ledger_path):
     support.write_task(ledger_path, ledger.STATUS_BLOCKED)
-    ledger.save_json(ledger.state_version_path(), 1)
+    ledger.save_json(ledger.state_version_path(), len(migrations.MIGRATIONS) + 1)
 
     with pytest.raises(SystemExit):
         ledger.load_tasks()

@@ -5,6 +5,6 @@ if TYPE_CHECKING:
 
     from golem import ledger
 
-# Append only: a migration's index is the state version it upgrades from, so editing, removing or
-# reordering one breaks state that has already run it.
+# Append only: a migration's index is the state version it upgrades from. Removing or reordering one
+# shifts every later version, and an edit never reaches state that already ran it.
 MIGRATIONS: list[Callable[[ledger.StateFiles], None]] = []

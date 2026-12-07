@@ -43,8 +43,10 @@ def breaking_changes(old, new, path: str) -> list[str]:
                 changes.append(f"{path}.{name} removed")
                 continue
             new_hint, is_new_required = new[name]
-            if is_new_required and not is_old_required:
-                changes.append(f"{path}.{name} became required")
+            if is_new_required != is_old_required:
+                changes.append(
+                    f"{path}.{name} became {'required' if is_new_required else 'optional'}"
+                )
             changes += breaking_changes(old_hint, new_hint, f"{path}.{name}")
         return changes
     if (
