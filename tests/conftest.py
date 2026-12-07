@@ -8,17 +8,13 @@ from pathlib import Path
 
 import pytest
 
-from golem import cli, ledger, t3_code
+from golem import cli, ledger, migrations, t3_code
 from golem.clients import codex_app
 from tests import support, t3_support
 
 GIT_CONFIG = """[user]
     name = Test
     email = test@example.com
-[commit]
-    gpgsign = false
-[tag]
-    gpgsign = false
 [maintenance]
     auto = false
 [gc]
@@ -125,7 +121,6 @@ def record(name, value):
         output.write(value)
 
 record("args", "\\x1e\\n" + "\\n".join(sys.argv[1:]) + "\\n")
-record("cwd", os.getcwd() + "\\n")
 record("api-keys", f"{{int('OPENAI_API_KEY' in os.environ)}} {{int('CODEX_API_KEY' in os.environ)}}\\n")
 record("home", os.environ.get("CODEX_HOME", "") + "\\n")
 
@@ -140,11 +135,13 @@ if sys.argv[1:2] == ["app-server"]:
         rate_limits = json.load(open(limits_path, encoding="utf-8"))
     batch_responses = []
     for line in sys.stdin:
-        record("stdin", line)
+        record("app-server-stdin", line)
         request = json.loads(line)
         if "id" not in request:
             continue
-        if os.environ.get("GOLEM_CODEX_ERROR"):
+        if os.environ.get("GOLEM_CODEX_ERROR") or (
+            os.environ.get("GOLEM_CODEX_NAME_ERROR") and request["method"] == "thread/name/set"
+        ):
             response = {{"id": request["id"], "error": {{"message": "unavailable"}}}}
         elif request["method"] == "account/read":
             response = {{"id": request["id"], "result": account}}
@@ -161,6 +158,8 @@ if sys.argv[1:2] == ["app-server"]:
             continue
         print(json.dumps(response), flush=True)
     sys.exit(0)
+
+record("cwd", os.getcwd() + "\\n")
 
 if sys.argv[1:2] == ["resume"]:
     sys.exit(0)
@@ -237,6 +236,7 @@ def fake_commands(monkeypatch, tmp_path, fake_bin_path):
             "claude-lc-time",
             "claude-stdout",
             "claude-unrelated",
+            "codex-app-server-stdin",
             "codex-args",
             "codex-cwd",
             "codex-stdin",
@@ -261,6 +261,7 @@ def fake_commands(monkeypatch, tmp_path, fake_bin_path):
     monkeypatch.delenv("T3CODE_HOME", raising=False)
     monkeypatch.setenv("XDG_STATE_HOME", str(state_path))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(config_path))
+    ledger.save_json(ledger.state_version_path(), len(migrations.MIGRATIONS))
     for name, path in paths.items():
         monkeypatch.setenv(f"GOLEM_{name.upper().replace('-', '_')}", str(path))
     monkeypatch.setenv("GOLEM_CODEX_", str(tmp_path / "codex-"))

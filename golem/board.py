@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple, override
 
 from golem import chains, display, ledger, progress_log, review
+from golem.backends import t3
 
 if TYPE_CHECKING:
     from collections.abc import Generator
@@ -2048,7 +2049,7 @@ def available_actions(snapshot: BoardSnapshot, row: display.ListRow | None) -> l
         actions.append(ACTION_OPEN_PULL_REQUEST)
     if row.status in RETRY_STATUSES:
         actions.append(ACTION_RETRY)
-    if row.status == ledger.STATUS_BLOCKED:
+    if row.status == ledger.STATUS_BLOCKED and not t3.is_waiting_for_answer(task):
         actions.append(ACTION_RERUN_GATE)
     if row.column == display.COLUMN_REVIEW and row.status == ledger.STATUS_FINISHED:
         actions.append(ACTION_CLOSE)
@@ -3309,7 +3310,7 @@ def run_action(
         flash(state, f"Rechecking the gate for {task_display_name(snapshot.tasks, row.task_id)}")
         return
     if action == ACTION_RETRY:
-        returncode, output = run_captured([*GOLEM_COMMAND, action, row.task_id])
+        returncode, output = run_captured([*GOLEM_COMMAND, action, "--now", row.task_id])
         report = output.removeprefix(GOLEM_PREFIX)
         flash(state, report[:1].upper() + report[1:])
         return

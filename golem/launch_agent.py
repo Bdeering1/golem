@@ -20,7 +20,7 @@ from golem import (
     thread_settling,
     usage_windows,
 )
-from golem.backends import claude_hooks
+from golem.backends import claude_hooks, t3
 from golem.worktrees import branch_pull_requests, task_directories, worktree_cleanup
 
 LAUNCH_AGENT_ERROR = "golem: the agent is not installed or is out of date; run golem agent install"
@@ -115,6 +115,9 @@ def wake_launch_agent_and_report(task_id: str, when: datetime) -> int:
 
 
 def is_known_directory_busy(tasks: ledger.Tasks, task: ledger.Task) -> bool:
+    if task_directories.is_recorded_worktree_overridden(task):
+        worktree, _ = task_directories.resolved_worktree(tasks, task)
+        return worktree is not None and locks.is_directory_busy(worktree)
     recorded = task_directories.recorded_worktree(tasks, task)
     if recorded is not None:
         directory = recorded[0]
@@ -131,6 +134,7 @@ def run_launch_agent_pass() -> list[subprocess.Popen[bytes]]:
     due_tasks: list[tuple[str, ledger.Task]] = []
     failed_tasks: list[tuple[str, ledger.Task]] = []
     hook_directories: set[str] = set()
+    is_t3_code_running = t3_code.is_running()
     with ledger.locked_tasks() as tasks:
         locks.remove_orphan_run_locks()
         ledger.remove_interrupted_ledger_writes()
@@ -141,16 +145,24 @@ def run_launch_agent_pass() -> list[subprocess.Popen[bytes]]:
                     failed_tasks.append((task_id, task.copy()))
                     hook_directories |= claude_hooks.hook_affected_directories(tasks, task)
             elif (
-                task["status"] == ledger.STATUS_SCHEDULED
-                and (due_at := task.get("due_at")) is not None
-                and datetime.fromisoformat(due_at) <= now
-                and not is_known_directory_busy(tasks, task)
-            ) or (
-                chains.can_start_dependents(task)
-                and (dependent_ids := chains.waiting_dependent_ids(tasks, task_id))
-                and not chains.has_running_dependent(tasks, task_id)
-                and not is_known_directory_busy(tasks, tasks[dependent_ids[0]])
-                and locks.is_run_lock_free(task["session_id"])
+                (
+                    task["status"] == ledger.STATUS_SCHEDULED
+                    and (due_at := task.get("due_at")) is not None
+                    and datetime.fromisoformat(due_at) <= now
+                    and not is_known_directory_busy(tasks, task)
+                )
+                or (
+                    chains.can_start_dependents(task)
+                    and (dependent_ids := chains.waiting_dependent_ids(tasks, task_id))
+                    and not chains.has_running_dependent(tasks, task_id)
+                    and not is_known_directory_busy(tasks, tasks[dependent_ids[0]])
+                    and locks.is_run_lock_free(task["session_id"])
+                )
+                or (
+                    is_t3_code_running
+                    and t3.is_waiting_for_answer(task)
+                    and locks.is_run_lock_free(task["session_id"])
+                )
             ):
                 due_tasks.append((task_id, task.copy()))
     for directory in hook_directories:

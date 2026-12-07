@@ -194,8 +194,8 @@ impl Golem {
         }
     }
 
-    /// Runs `golem <subcommand> <task_id>` to completion and reports its first line of output.
-    pub fn run(&self, subcommand: &str, task_id: &str) -> CommandOutcome {
+    /// Runs `golem <arguments> <task_id>` to completion and reports its first line of output.
+    pub fn run(&self, arguments: &[&str], task_id: &str) -> CommandOutcome {
         let Some(executable) = &self.executable else {
             return Golem::missing_outcome();
         };
@@ -204,7 +204,8 @@ impl Golem {
         let result = (|| {
             let output_file = std::fs::File::create(&output_path)?;
             let status = Command::new(executable)
-                .args([subcommand, task_id])
+                .args(arguments)
+                .arg(task_id)
                 .env("PATH", &self.path_variable)
                 .stdin(Stdio::null())
                 .stdout(output_file.try_clone()?)
@@ -289,6 +290,7 @@ pub fn open_url(url: &str) -> CommandOutcome {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::board::Action;
 
     fn executable_script(directory: &std::path::Path, name: &str, text: &str) -> PathBuf {
         std::fs::create_dir_all(directory).unwrap();
@@ -329,5 +331,27 @@ mod tests {
             .unwrap();
         std::fs::remove_dir_all(&directory).unwrap();
         assert_eq!(String::from_utf8_lossy(&output.stdout), "pickup a1 b\n");
+    }
+
+    #[test]
+    fn retry_runs_the_task_now() {
+        let directory =
+            std::env::temp_dir().join(format!("golem-app-retry-{}", std::process::id()));
+        let arguments_path = directory.join("arguments");
+        let fake_golem = executable_script(
+            &directory,
+            "golem",
+            &format!("#!/bin/sh\necho \"$@\" > '{}'\n", arguments_path.display()),
+        );
+        let golem = Golem {
+            executable: Some(fake_golem),
+            path_variable: "/usr/bin:/bin".to_string(),
+            terminal_app: DEFAULT_TERMINAL.to_string(),
+            config_error: None,
+        };
+        golem.run(Action::Retry.command(), "a1b");
+        let arguments = std::fs::read_to_string(&arguments_path);
+        std::fs::remove_dir_all(&directory).unwrap();
+        assert_eq!(arguments.unwrap(), "retry --now a1b\n");
     }
 }

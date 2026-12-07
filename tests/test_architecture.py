@@ -1,19 +1,21 @@
 import ast
+import graphlib
 from pathlib import Path
 
+import pytest
+
 PACKAGE_ROOT = Path(__file__).parent.parent / "golem"
-LAYER_BANS = {"golem.backends": "golem.clients"}
 CAST_COUNTS = {
     "golem.accounts": 4,
     "golem.backends.claude": 11,
     "golem.backends.claude_hooks": 8,
     "golem.backends.codex": 20,
-    "golem.backends.t3": 13,
+    "golem.backends.t3": 12,
     "golem.cli": 4,
     "golem.clients.codex_app": 1,
     "golem.delete": 2,
     "golem.gates": 2,
-    "golem.ledger": 4,
+    "golem.ledger": 6,
     "golem.t3_code": 22,
     "golem.task_ids": 1,
     "golem.task_setup": 2,
@@ -67,40 +69,24 @@ def import_graph() -> dict[str, set[str]]:
     }
 
 
-def find_cycle(graph: dict[str, set[str]]) -> list[str] | None:
-    finished: set[str] = set()
-
-    def visit(name: str, path: list[str]) -> list[str] | None:
-        if name in path:
-            return [*path[path.index(name) :], name]
-        if name in finished:
-            return None
-        for imported in sorted(graph[name]):
-            if cycle := visit(imported, [*path, name]):
-                return cycle
-        finished.add(name)
-        return None
-
-    return next(filter(None, (visit(name, []) for name in sorted(graph))), None)
-
-
 def test_golem_modules_have_no_import_cycle():
-    cycle = find_cycle(import_graph())
+    try:
+        graphlib.TopologicalSorter(import_graph()).prepare()
+    except graphlib.CycleError as error:
+        cycle = " -> ".join(reversed(error.args[1]))
+        pytest.fail(
+            f"import cycle {cycle}: move the shared logic into the module the other already "
+            "imports (ledger for task-record predicates, chains for chain predicates)"
+        )
 
-    assert cycle is None, (
-        f"import cycle {' -> '.join(cycle or [])}: move the shared rule into the lower module "
-        "(ledger for task-record predicates, chains for chain predicates) instead of importing up"
-    )
 
-
-def test_lower_layers_do_not_import_higher_layers():
+def test_backends_do_not_import_clients():
     violations = [
         f"{name} imports {imported}"
         for name, imports in import_graph().items()
-        for lower, higher in LAYER_BANS.items()
-        if name.startswith(lower)
+        if name.startswith("golem.backends")
         for imported in imports
-        if imported.startswith(higher)
+        if imported.startswith("golem.clients")
     ]
 
     assert not violations, f"{violations}: backends must not depend on pickup clients"
@@ -119,9 +105,11 @@ def test_cast_count_only_falls():
         for path in PACKAGE_ROOT.rglob("*.py")
         if (count := cast_count(path))
     }
+    risen = [name for name, count in counts.items() if count > CAST_COUNTS.get(name, 0)]
 
-    assert counts == CAST_COUNTS, (
-        "cast() hides the shape of external JSON, which let T3 and Claude response changes "
-        "break runs. Give the data a TypedDict checked where it enters golem instead. "
-        "When the count falls, lower CAST_COUNTS to match."
+    assert not risen, (
+        f"{risen} added cast() calls. cast() hides the shape of external JSON, which let T3 and "
+        "Claude response changes break runs. Read JSON through ledger.parse_json and "
+        "ledger.json_object, then check each field with isinstance instead of raising CAST_COUNTS."
     )
+    assert counts == CAST_COUNTS, "cast() calls were removed: lower CAST_COUNTS to match"

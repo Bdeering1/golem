@@ -9,6 +9,8 @@ from golem.worktrees import git
 BRANCH_LETTERS = string.ascii_lowercase[1:]
 PREFIX_LENGTH = 3
 
+type TaskCounters = dict[str, int]
+
 
 def counters_path() -> Path:
     return ledger.state_directory() / "task_counters.json"
@@ -28,7 +30,7 @@ def task_id_prefix(name: str) -> str:
 
 def new_root_task_id(tasks: ledger.Tasks, prefix: str) -> str:
     path = counters_path()
-    counters = cast("dict[str, int]", ledger.load_json(path))
+    counters = cast("TaskCounters", ledger.load_state_file(path))
     number = counters.get(prefix, 0) + 1
     while f"{prefix}{number}" in tasks:
         number += 1
