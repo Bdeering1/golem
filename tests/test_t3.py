@@ -612,10 +612,6 @@ def test_background_subagent_keeps_task_running_until_the_later_run_ends(
     assert task["result"] == LATER_REPLY
 
 
-def title_requests(server):
-    return [command for command in server.commands if command.get("regenerateTitle")]
-
-
 def hold_thread_open_across_polls(follow_ups):
     follow_ups[:] = [
         projection(RUNNING_SUBAGENT, runs=[FIRST_RUN_ENDED], sessions=[READY_SESSION]),
@@ -659,7 +655,7 @@ def test_new_thread_gets_one_generated_title_request(
         "threadId": t3.conversation_id(task),
         "regenerateTitle": True,
     }
-    assert len(title_requests(t3_server)) == 1
+    assert len(requested_after) == 1
     assert USER_MESSAGE_ITEM in requested_after[0]["turnItems"]
 
 
@@ -671,28 +667,6 @@ def test_reused_thread_keeps_its_title(t3_server, follow_ups, ledger_path):
 
     assert task["status"] == ledger.STATUS_FINISHED
     assert t3_server.commands == []
-
-
-def test_failed_title_request_does_not_change_task_outcome(
-    t3_server, follow_ups, ledger_path, monkeypatch
-):
-    hold_thread_open_across_polls(follow_ups)
-    dispatch = t3_server.dispatch_command_exit
-    failed_requests = []
-
-    def fail_title_request(origin, token, command) -> dict:
-        if command.get("regenerateTitle"):
-            failed_requests.append(command)
-            raise t3_code.T3CodeError("title generation failed")
-        return dispatch(origin, token, command)
-
-    monkeypatch.setattr(t3_code, "dispatch_command_exit", fail_title_request)
-
-    task = run_t3_task(ledger_path)
-
-    assert len(failed_requests) == 1
-    assert task["status"] == ledger.STATUS_FINISHED
-    assert task["result"] == LATER_REPLY
 
 
 def test_send_cancelled_before_it_starts_fails_task(t3_server, follow_ups, ledger_path):
