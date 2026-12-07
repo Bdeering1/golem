@@ -852,34 +852,45 @@ def test_t3_code_quitting_during_run_keeps_task_running_until_resumed(
 
 
 SERVER_STOP_CANCELLED_RUN = {**FIRST_RUN_ENDED, "status": "cancelled"}
-RESTART_CONTINUATION_RUN = {**LATER_RUN_ENDED, "restartContinuationOfRunId": FIRST_RUN_ID}
+
+
+FAILED_CONTINUATION_START = {
+    "id": "failed-continuation",
+    "ordinal": 2,
+    "status": "failed",
+    "activeAttemptId": "attempt",
+    "restartContinuationOfRunId": FIRST_RUN_ID,
+}
 
 
 @pytest.mark.parametrize(
-    ("items", "expected_status"),
+    "interrupted_runs",
     [
-        pytest.param([], ledger.STATUS_FINISHED, id="t3-restart"),
+        pytest.param([SERVER_STOP_CANCELLED_RUN], id="continued"),
         pytest.param(
-            [{"id": "interrupt", "runId": FIRST_RUN_ID, "type": "run_interrupt_request"}],
-            ledger.STATUS_FAILED,
-            id="user-stop",
+            [SERVER_STOP_CANCELLED_RUN, FAILED_CONTINUATION_START], id="continuation-start-retried"
         ),
     ],
 )
-def test_cancelled_run_waits_for_restart_continuation_unless_user_stopped_it(
-    t3_server, follow_ups, ledger_path, items, expected_status
+def test_run_cancelled_by_t3_code_restart_finishes_with_continuation_run(
+    t3_server, follow_ups, ledger_path, interrupted_runs
 ):
     write_send_result(t3_server, 1, error="cancelled")
+    continuation_run = {
+        **LATER_RUN_ENDED,
+        "ordinal": len(interrupted_runs) + 1,
+        "restartContinuationOfRunId": interrupted_runs[-1]["id"],
+    }
     follow_ups[:] = [
-        projection(*items, runs=[SERVER_STOP_CANCELLED_RUN], sessions=[READY_SESSION]),
+        projection(runs=interrupted_runs, sessions=[READY_SESSION]),
         projection(
-            *items,
             later_run_message(LATER_REPLY),
-            runs=[SERVER_STOP_CANCELLED_RUN, RESTART_CONTINUATION_RUN],
+            runs=[*interrupted_runs, continuation_run],
             sessions=[READY_SESSION],
         ),
     ]
 
     task = run_t3_task(ledger_path)
 
-    assert task["status"] == expected_status
+    assert task["status"] == ledger.STATUS_FINISHED
+    assert task["result"] == LATER_REPLY

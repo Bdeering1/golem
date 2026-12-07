@@ -26,6 +26,7 @@ SUPPORTED_ARGUMENTS = {PROVIDER_ARGUMENT, MODEL_ARGUMENT, EFFORT_ARGUMENT, PERMI
 PROJECTION_POLL_SECONDS = 2
 RESTART_CONTINUATION_WAIT_SECONDS = 300
 RUN_INTERRUPT_REQUEST_ITEM_TYPE = "run_interrupt_request"
+UNRETRIED_FAILURE_CLASSES = {"usage_limit", "permission_error", "validation_error"}
 ANSWER_POLL_SECONDS = 10
 TOKEN_REISSUE_SECONDS = 60 * 60
 EXIT_WAITING_FOR_ANSWER = 2
@@ -448,15 +449,41 @@ def has_active_run(run: ledger.JsonObject | None) -> bool:
     return run is not None and run.get("status") not in TERMINAL_RUN_STATUSES
 
 
-def is_cancelled_by_server_stop(
+def run_items(projection: ledger.JsonObject, run: ledger.JsonObject) -> list[ledger.JsonObject]:
+    return [
+        item
+        for item in json_objects(projection.get("turnItems"))
+        if item.get("runId") == run.get("id")
+    ]
+
+
+def is_continuation_start_retried(projection: ledger.JsonObject, run: ledger.JsonObject) -> bool:
+    if run.get("status") != "failed" or run.get("restartContinuationOfRunId") is None:
+        return False
+    if any(
+        turn.get("runAttemptId") == run.get("activeAttemptId")
+        for turn in json_objects(projection.get("providerTurns"))
+    ):
+        return False
+    failures = [ledger.json_object(item.get("failure")) for item in run_items(projection, run)]
+    return not any(
+        failure is not None and failure.get("class") in UNRETRIED_FAILURE_CLASSES
+        for failure in failures
+    )
+
+
+def is_awaiting_restart_continuation(
     projection: ledger.JsonObject, run: ledger.JsonObject | None
 ) -> bool:
-    if run is None or run.get("status") != t3_code.CANCELLED_RUN_STATUS:
+    thread = ledger.json_object(projection.get("thread")) or {}
+    if run is None or thread.get("deletedAt") is not None:
         return False
-    return not any(
-        item.get("type") == RUN_INTERRUPT_REQUEST_ITEM_TYPE and item.get("runId") == run.get("id")
-        for item in json_objects(projection.get("turnItems"))
-    )
+    if run.get("status") == t3_code.CANCELLED_RUN_STATUS:
+        return not any(
+            item.get("type") == RUN_INTERRUPT_REQUEST_ITEM_TYPE
+            for item in run_items(projection, run)
+        )
+    return is_continuation_start_retried(projection, run)
 
 
 def has_unfinished_subagent_work(
@@ -563,8 +590,10 @@ def wait_for_quiet_thread(
                 return waiting_outcome(last_reply(projection, run))
             is_active = has_active_run(run)
             # T3 Code cancels unfinished runs when its server stops or starts, then continues
-            # them in a new run if its continue-after-restart setting is on.
-            if is_cancelled_by_server_stop(projection, run):
+            # them in a new run if its continue-after-restart setting is on, retrying failed starts.
+            if not is_awaiting_restart_continuation(projection, run):
+                continuation_deadline = None
+            else:
                 if continuation_deadline is None:
                     continuation_deadline = time.monotonic() + RESTART_CONTINUATION_WAIT_SECONDS
                 is_active = time.monotonic() < continuation_deadline
