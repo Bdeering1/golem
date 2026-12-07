@@ -91,7 +91,7 @@ def test_launch_agent_pass_starts_due_tasks_and_fails_abandoned_ones(ledger_path
     )
     started_task_ids: list[str] = []
     monkeypatch.setattr(
-        spawn, "start_task_executor", lambda task_id, task, **_: started_task_ids.append(task_id)
+        spawn, "start_task_executor", lambda task_id, task: started_task_ids.append(task_id)
     )
 
     launch_agent.run_launch_agent_pass()
@@ -374,7 +374,7 @@ def test_agent_recovers_interrupted_dependent_draining_in_ledger_order(
 def started_task_ids(monkeypatch):
     task_ids: list[str] = []
     monkeypatch.setattr(
-        spawn, "start_task_executor", lambda task_id, task, **_: task_ids.append(task_id)
+        spawn, "start_task_executor", lambda task_id, task: task_ids.append(task_id)
     )
     return task_ids
 
