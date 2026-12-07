@@ -23,6 +23,9 @@ class UsageWindowRecord(TypedDict):
     error: NotRequired[str]
 
 
+type UsageWindowRecords = dict[str, UsageWindowRecord]
+
+
 class UsageWindowEntry(NamedTuple):
     backend_id: str
     account: tuple[int, accounts.Account] | None
@@ -166,7 +169,7 @@ def open_due_usage_windows(
     window_entries: list[UsageWindowEntry], environment: dict[str, str], now: datetime
 ) -> None:
     state_path = usage_window_state_path()
-    records = cast("dict[str, UsageWindowRecord]", ledger.load_json(state_path))
+    records = cast("UsageWindowRecords", ledger.load_state_file(state_path))
     original_records_text = json.dumps(records)
     for entry in window_entries:
         backend = registry.USAGE_BACKENDS[entry.backend_id]

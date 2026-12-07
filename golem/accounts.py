@@ -47,7 +47,7 @@ def account_records_path() -> Path:
 
 
 def load_account_records() -> AccountRecords:
-    stored = ledger.load_json(account_records_path())
+    stored = ledger.load_state_file(account_records_path())
     return {
         "next_number": cast("int", stored.get("next_number", 1)),
         "accounts": cast("dict[str, Account]", stored.get("accounts", {})),

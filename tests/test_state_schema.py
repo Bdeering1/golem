@@ -3,7 +3,7 @@ import os
 import typing
 from pathlib import Path
 
-from golem import accounts, ledger, migrations, usage_windows
+from golem import accounts, ledger, migrations, task_ids, usage_windows
 
 SNAPSHOT_PATH = Path(__file__).parent / "state_schema.json"
 UPDATE_COMMAND = "UPDATE_STATE_SCHEMA=1 uv run pytest tests/test_state_schema.py"
@@ -12,8 +12,8 @@ STORED_TYPES: dict[str, object] = {
     "worktrees.json": ledger.Worktrees,
     "settings.json": ledger.Settings,
     "accounts.json": accounts.AccountRecords,
-    "usage_windows.json": dict[str, usage_windows.UsageWindowRecord],
-    "task_counters.json": dict[str, int],
+    "usage_windows.json": usage_windows.UsageWindowRecords,
+    "task_counters.json": task_ids.TaskCounters,
 }
 
 
@@ -74,8 +74,8 @@ def test_stored_type_changes_have_migrations():
     ]
 
     assert not changes or current["version"] > snapshot["version"], (
-        f"{changes}: old state no longer matches its type. Append a migration to "
-        "golem/migrations.py that converts it."
+        f"{changes}: append a migration to golem/migrations.py that converts old state, or an "
+        "empty one if old state still fits the new types."
     )
     if os.environ.get("UPDATE_STATE_SCHEMA"):
         SNAPSHOT_PATH.write_text(json.dumps(current, indent=2) + "\n", encoding="utf-8")

@@ -1,3 +1,5 @@
+import json
+
 import pytest
 
 from golem import ledger, migrations
@@ -26,6 +28,8 @@ def test_locked_ledger_applies_only_pending_migrations(monkeypatch, ledger_path)
 
     assert task.get("gate_stop_reason") == GATE_REASON
     assert "gate_reason" not in support.read_task(ledger_path)
+    backup_path = ledger_path.parent / "backup-v1" / ledger_path.name
+    assert json.loads(backup_path.read_text(encoding="utf-8"))[support.TASK_ID]["gate_reason"]
     assert ledger.pending_migrations() == []
 
 

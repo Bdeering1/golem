@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from golem import cli, ledger, t3_code
+from golem import cli, ledger, migrations, t3_code
 from golem.clients import codex_app
 from tests import support, t3_support
 
@@ -261,6 +261,7 @@ def fake_commands(monkeypatch, tmp_path, fake_bin_path):
     monkeypatch.delenv("T3CODE_HOME", raising=False)
     monkeypatch.setenv("XDG_STATE_HOME", str(state_path))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(config_path))
+    ledger.save_json(ledger.state_version_path(), len(migrations.MIGRATIONS))
     for name, path in paths.items():
         monkeypatch.setenv(f"GOLEM_{name.upper().replace('-', '_')}", str(path))
     monkeypatch.setenv("GOLEM_CODEX_", str(tmp_path / "codex-"))

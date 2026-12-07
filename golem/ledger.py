@@ -2,7 +2,9 @@ import argparse
 import fcntl
 import json
 import os
+import shutil
 import tempfile
+from collections import defaultdict
 from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, NotRequired, TypedDict, cast, get_args
@@ -204,27 +206,42 @@ def pending_migrations() -> list[Callable[[StateFiles], None]]:
     return migrations.MIGRATIONS[version:]
 
 
+def apply_migrations(pending: list[Callable[[StateFiles], None]]) -> None:
+    golem_state_directory = state_directory()
+    paths = list(golem_state_directory.glob("*.json"))
+    backup_directory = (
+        golem_state_directory / f"backup-v{len(migrations.MIGRATIONS) - len(pending)}"
+    )
+    if paths:
+        backup_directory.mkdir(exist_ok=True)
+    for path in paths:
+        shutil.copy2(path, backup_directory / path.name)
+    state_files = defaultdict[str, JsonObject](dict, {path.name: load_json(path) for path in paths})
+    original_texts = {name: json.dumps(contents) for name, contents in state_files.items()}
+    for migration in pending:
+        migration(state_files)
+    for name, contents in state_files.items():
+        if json.dumps(contents) != original_texts.get(name, json.dumps({})):
+            save_json(golem_state_directory / name, contents)
+    for name in original_texts.keys() - state_files.keys():
+        (golem_state_directory / name).unlink()
+    save_json(state_version_path(), len(migrations.MIGRATIONS))
+
+
 def migrate_state() -> None:
     if not pending_migrations():
         return
     with ledger_lock():
-        golem_state_directory = state_directory()
-        state_files = {path.name: read_json(path) for path in golem_state_directory.glob("*.json")}
-        original_texts = {name: json.dumps(contents) for name, contents in state_files.items()}
-        for migration in pending_migrations():
-            migration(state_files)
-        for name, contents in state_files.items():
-            if json.dumps(contents) != original_texts.get(name):
-                save_json(golem_state_directory / name, contents)
-        save_json(state_version_path(), len(migrations.MIGRATIONS))
+        if pending := pending_migrations():
+            apply_migrations(pending)
+
+
+def load_state_file(path: Path) -> JsonObject:
+    migrate_state()
+    return load_json(path)
 
 
 def load_json(path: Path) -> JsonObject:
-    migrate_state()
-    return read_json(path)
-
-
-def read_json(path: Path) -> JsonObject:
     if not path.exists():
         return {}
     return cast("JsonObject", json.loads(path.read_text(encoding="utf-8")))
@@ -243,15 +260,15 @@ def ledger_temporary_prefix(task_ledger_path: Path) -> str:
 
 
 def load_tasks() -> Tasks:
-    return cast("Tasks", load_json(ledger_path()))
+    return cast("Tasks", load_state_file(ledger_path()))
 
 
 def load_worktrees() -> Worktrees:
-    return cast("Worktrees", load_json(worktree_ledger_path()))
+    return cast("Worktrees", load_state_file(worktree_ledger_path()))
 
 
 def load_settings() -> Settings:
-    return cast("Settings", load_json(settings_path()))
+    return cast("Settings", load_state_file(settings_path()))
 
 
 def save_json(path: Path, value: object) -> None:
