@@ -206,7 +206,7 @@ class ThreadWatcher:
     run_items: dict[str, ledger.JsonObject] = field(default_factory=dict)
     recorded_item_ids: set[str] = field(default_factory=set)
     run_id: str | None = None
-    is_title_pending: bool = False
+    is_title_request_pending: bool = False
 
     def current_token(self) -> str:
         now = time.monotonic()
@@ -254,22 +254,12 @@ class ThreadWatcher:
 
     def request_generated_title(self, projection: ledger.JsonObject) -> None:
         # T3 Code titles from the thread's messages and produces nothing while it has none.
-        if not self.is_title_pending or not any(
+        if not self.is_title_request_pending or not any(
             item.get("type") == "user_message" for item in json_objects(projection.get("turnItems"))
         ):
             return
-        self.is_title_pending = False
-        with suppress(*t3_code.T3_CODE_ERRORS):
-            t3_code.dispatch_command(
-                self.origin,
-                self.current_token(),
-                {
-                    "type": "thread.metadata.update",
-                    "commandId": str(uuid.uuid4()),
-                    "threadId": self.thread_id,
-                    "regenerateTitle": True,
-                },
-            )
+        self.is_title_request_pending = False
+        self.update_thread_metadata({"regenerateTitle": True})
 
     def is_task_running(self) -> bool:
         task = ledger.load_tasks().get(self.task_id)
@@ -300,6 +290,9 @@ class ThreadWatcher:
             "resetAt": self.last_failure().get("resetAt"),
             "autoResume": False,
         }
+        self.update_thread_metadata({"limitRecovery": limit_recovery})
+
+    def update_thread_metadata(self, fields: ledger.JsonObject) -> None:
         with suppress(*t3_code.T3_CODE_ERRORS):
             t3_code.dispatch_command(
                 self.origin,
@@ -308,7 +301,7 @@ class ThreadWatcher:
                     "type": "thread.metadata.update",
                     "commandId": str(uuid.uuid4()),
                     "threadId": self.thread_id,
-                    "limitRecovery": limit_recovery,
+                    **fields,
                 },
             )
 
@@ -320,6 +313,8 @@ def task_thread_watcher(
     origin: str,
     token: str,
     record_progress: Callable[[str], None],
+    *,
+    is_title_request_pending: bool = False,
 ) -> ThreadWatcher:
     return ThreadWatcher(
         task_id,
@@ -330,6 +325,7 @@ def task_thread_watcher(
         native_session_id=task.get("native_session_id"),
         token=token,
         token_issued_at=time.monotonic(),
+        is_title_request_pending=is_title_request_pending,
     )
 
 
@@ -594,8 +590,15 @@ def run(
             return failed_outcome(
                 f"golem: T3 Code {t3_code.version()} could not run thread {thread_id}: {error}"
             )
-        watcher = task_thread_watcher(task_id, task, thread_id, origin, token, record_progress)
-        watcher.is_title_pending = is_new_thread
+        watcher = task_thread_watcher(
+            task_id,
+            task,
+            thread_id,
+            origin,
+            token,
+            record_progress,
+            is_title_request_pending=is_new_thread,
+        )
         watcher.skip_previous_items()
         returncode, stdout, stderr = send_message(task, thread_id, watcher, lock_file_descriptors)
         output = send_output(stdout)

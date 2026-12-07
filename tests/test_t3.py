@@ -70,7 +70,6 @@ ENDED_SUBAGENT = {
     "updatedAt": SUBAGENT_ENDED_AT,
 }
 USER_MESSAGE_ITEM = {"id": "prompt", "runId": FIRST_RUN_ID, "type": "user_message"}
-TITLE_REQUEST_TYPE = "thread.metadata.update"
 MAX_FOLLOW_UP_SLEEPS = 20
 QUESTION = "Which branch?"
 ANSWERED_REPLY = "pushed to the branch you chose"
@@ -619,6 +618,7 @@ def title_requests(server):
 
 def hold_thread_open_across_polls(follow_ups):
     follow_ups[:] = [
+        projection(RUNNING_SUBAGENT, runs=[FIRST_RUN_ENDED], sessions=[READY_SESSION]),
         projection(
             USER_MESSAGE_ITEM, RUNNING_SUBAGENT, runs=[FIRST_RUN_ENDED], sessions=[READY_SESSION]
         ),
@@ -632,18 +632,35 @@ def hold_thread_open_across_polls(follow_ups):
     ]
 
 
-def test_new_thread_gets_one_generated_title_request(t3_server, follow_ups, ledger_path):
+def test_new_thread_gets_one_generated_title_request(
+    t3_server, follow_ups, ledger_path, monkeypatch
+):
     hold_thread_open_across_polls(follow_ups)
+    served_projections = []
+    requested_after = []
+
+    def record_projection(origin, token, thread_id) -> dict:
+        served_projections.append(t3_server.thread_projection(origin, token, thread_id))
+        return served_projections[-1]
+
+    def record_title_request(origin, token, command) -> dict:
+        if command.get("regenerateTitle"):
+            requested_after.append(served_projections[-1])
+        return t3_server.dispatch_command_exit(origin, token, command)
+
+    monkeypatch.setattr(t3_code, "thread_projection", record_projection)
+    monkeypatch.setattr(t3_code, "dispatch_command_exit", record_title_request)
 
     task = run_t3_task(ledger_path)
 
     assert task["status"] == ledger.STATUS_FINISHED
     assert t3_support.sent_commands(t3_server)[-1] == {
-        "type": TITLE_REQUEST_TYPE,
+        "type": "thread.metadata.update",
         "threadId": t3.conversation_id(task),
         "regenerateTitle": True,
     }
     assert len(title_requests(t3_server)) == 1
+    assert USER_MESSAGE_ITEM in requested_after[0]["turnItems"]
 
 
 def test_reused_thread_keeps_its_title(t3_server, follow_ups, ledger_path):
