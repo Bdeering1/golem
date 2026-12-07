@@ -661,9 +661,11 @@ def test_failed_title_request_does_not_change_task_outcome(
 ):
     hold_thread_open_across_polls(follow_ups)
     dispatch = t3_server.dispatch_command_exit
+    failed_requests = []
 
     def fail_title_request(origin, token, command) -> dict:
         if command.get("regenerateTitle"):
+            failed_requests.append(command)
             raise t3_code.T3CodeError("title generation failed")
         return dispatch(origin, token, command)
 
@@ -671,6 +673,7 @@ def test_failed_title_request_does_not_change_task_outcome(
 
     task = run_t3_task(ledger_path)
 
+    assert len(failed_requests) == 1
     assert task["status"] == ledger.STATUS_FINISHED
     assert task["result"] == LATER_REPLY
 
