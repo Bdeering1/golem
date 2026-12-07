@@ -17,11 +17,13 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Set up uv
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
       - name: Check the tag matches the package version
         env:
           TAG: ${{ github.ref_name }}
         run: |
-          version=$(python3 -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')
+          version=$(uv version --short --frozen)
           test "$TAG" = "v$version" || { echo "tag $TAG does not match package version $version"; exit 1; }
       - name: Add Rust targets
         run: rustup target add aarch64-apple-darwin x86_64-apple-darwin

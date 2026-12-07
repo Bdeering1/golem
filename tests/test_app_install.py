@@ -1,7 +1,11 @@
+import email.message
 import hashlib
 import importlib.metadata
 import os
 import tarfile
+import urllib.error
+import urllib.request
+from typing import Never
 
 import pytest
 
@@ -90,16 +94,6 @@ def test_checksum_mismatch_installs_nothing(applications, running_app, release, 
     assert fake_commands["open-args"].read_text(encoding="utf-8") == ""
 
 
-@pytest.mark.parametrize("missing_name", [app_install.ARCHIVE_NAME, app_install.CHECKSUM_NAME])
-def test_release_without_the_app_names_the_version(applications, release, missing_name):
-    del release[f"{RELEASE}/{missing_name}"]
-
-    with pytest.raises(SystemExit, match=NO_APP_ERROR):
-        cli.main(["app", "install"])
-
-    assert not any(applications.iterdir())
-
-
 def test_unwritable_applications_installs_in_the_home_applications(
     applications, running_app, release, fake_commands, tmp_path
 ):
@@ -111,3 +105,23 @@ def test_unwritable_applications_installs_in_the_home_applications(
     assert (bundle / BINARY).read_text(encoding="utf-8") == "new"
     assert not any(applications.iterdir())
     assert fake_commands["open-args"].read_text(encoding="utf-8") == f"{bundle}\n"
+
+
+@pytest.mark.parametrize(
+    ("error", "message"),
+    [
+        (
+            urllib.error.HTTPError("url", 404, "Not Found", email.message.Message(), None),
+            NO_APP_ERROR,
+        ),
+        (urllib.error.URLError("offline"), "download failed"),
+    ],
+)
+def test_download_errors_exit_with_a_message(monkeypatch, error, message):
+    def urlretrieve(*_: object) -> Never:
+        raise error
+
+    monkeypatch.setattr(urllib.request, "urlretrieve", urlretrieve)
+
+    with pytest.raises(SystemExit, match=message):
+        cli.main(["app", "install"])

@@ -13,9 +13,9 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-ARCHIVE_NAME = "Golem.app.tar.gz"
-CHECKSUM_NAME = f"{ARCHIVE_NAME}.sha256"
 APP_NAME = "Golem.app"
+ARCHIVE_NAME = f"{APP_NAME}.tar.gz"
+CHECKSUM_NAME = f"{ARCHIVE_NAME}.sha256"
 APP_PROCESS_NAME = "golem-app"
 SYSTEM_APPLICATIONS = Path("/Applications")
 QUIT_TIMEOUT_SECONDS = 10
@@ -31,8 +31,11 @@ def fetch(release_path: str) -> bytes | None:
             urllib.request.urlretrieve(
                 f"https://github.com/Bdeering1/golem/releases/download/{release_path}", download
             )
-        except urllib.error.HTTPError as error:
-            if error.code == http.HTTPStatus.NOT_FOUND:
+        except OSError as error:
+            if (
+                isinstance(error, urllib.error.HTTPError)
+                and error.code == http.HTTPStatus.NOT_FOUND
+            ):
                 return None
             raise SystemExit(f"golem: download failed: {error}") from None
         return download.read_bytes()
