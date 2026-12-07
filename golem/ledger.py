@@ -7,6 +7,8 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, NotRequired, TypedDict, cast, get_args
 
+from golem import migrations
+
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator
 
@@ -160,6 +162,7 @@ class Arguments(argparse.Namespace):
 type Tasks = dict[str, Task]
 type Worktrees = dict[str, WorktreeResource]
 type JsonObject = dict[str, object]
+type StateFiles = dict[str, JsonObject]
 
 
 def xdg_golem_directory(variable: str, fallback: Path) -> Path:
@@ -185,7 +188,43 @@ def settings_path() -> Path:
     return state_directory() / "settings.json"
 
 
+def state_version_path() -> Path:
+    return state_directory() / "state_version"
+
+
+def pending_migrations() -> list[Callable[[StateFiles], None]]:
+    path = state_version_path()
+    version = int(path.read_text(encoding="utf-8")) if path.exists() else 0
+    supported_version = len(migrations.MIGRATIONS)
+    if version > supported_version:
+        raise SystemExit(
+            f"golem: state version {version} is newer than this golem supports "
+            f"({supported_version}); update golem"
+        )
+    return migrations.MIGRATIONS[version:]
+
+
+def migrate_state() -> None:
+    if not pending_migrations():
+        return
+    with ledger_lock():
+        golem_state_directory = state_directory()
+        state_files = {path.name: read_json(path) for path in golem_state_directory.glob("*.json")}
+        original_texts = {name: json.dumps(contents) for name, contents in state_files.items()}
+        for migration in pending_migrations():
+            migration(state_files)
+        for name, contents in state_files.items():
+            if json.dumps(contents) != original_texts.get(name):
+                save_json(golem_state_directory / name, contents)
+        save_json(state_version_path(), len(migrations.MIGRATIONS))
+
+
 def load_json(path: Path) -> JsonObject:
+    migrate_state()
+    return read_json(path)
+
+
+def read_json(path: Path) -> JsonObject:
     if not path.exists():
         return {}
     return cast("JsonObject", json.loads(path.read_text(encoding="utf-8")))
@@ -241,11 +280,18 @@ def save_settings(settings: Settings) -> None:
 
 
 @contextmanager
-def locked_ledger() -> Generator[tuple[Tasks, Worktrees]]:
+def ledger_lock() -> Generator[None]:
     lock_path = ledger_path().with_suffix(".lock")
     lock_path.touch(exist_ok=True)
     with lock_path.open("r+", encoding="utf-8") as lock_file:
         fcntl.flock(lock_file, fcntl.LOCK_EX)
+        yield
+
+
+@contextmanager
+def locked_ledger() -> Generator[tuple[Tasks, Worktrees]]:
+    migrate_state()
+    with ledger_lock():
         tasks = load_tasks()
         worktrees = load_worktrees()
         original_tasks_text = json.dumps(tasks)

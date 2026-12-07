@@ -1,0 +1,307 @@
+{
+  "version": 0,
+  "files": {
+    "tasks.json": [
+      "dict",
+      "str",
+      {
+        "cwd": [
+          "str",
+          true
+        ],
+        "prompt": [
+          "str",
+          true
+        ],
+        "agent_args": [
+          [
+            "list",
+            "str"
+          ],
+          true
+        ],
+        "status": [
+          "str",
+          true
+        ],
+        "session_id": [
+          "str",
+          true
+        ],
+        "backend": [
+          "str",
+          true
+        ],
+        "label": [
+          "str",
+          false
+        ],
+        "environment": [
+          [
+            "dict",
+            "str",
+            "str"
+          ],
+          false
+        ],
+        "after": [
+          "str",
+          false
+        ],
+        "due_at": [
+          "str",
+          false
+        ],
+        "worktree": [
+          "str",
+          false
+        ],
+        "worktree_pending": [
+          "bool",
+          false
+        ],
+        "thread_id": [
+          "str",
+          false
+        ],
+        "t3_code_thread_id": [
+          "str",
+          false
+        ],
+        "t3_code_thread_state": [
+          [
+            "Literal",
+            "unsettled",
+            "settled",
+            "archived",
+            "deleted"
+          ],
+          false
+        ],
+        "t3_code_thread_settle": [
+          [
+            "Literal",
+            "pending",
+            "done"
+          ],
+          false
+        ],
+        "native_session_id": [
+          "str",
+          false
+        ],
+        "result": [
+          "str",
+          false
+        ],
+        "returncode": [
+          "int",
+          false
+        ],
+        "usage_limit_resume_count": [
+          "int",
+          false
+        ],
+        "started_at": [
+          "str",
+          false
+        ],
+        "finished_at": [
+          "str",
+          false
+        ],
+        "opened_at": [
+          "str",
+          false
+        ],
+        "closed_at": [
+          "str",
+          false
+        ],
+        "auto_pickup_client": [
+          "str",
+          false
+        ],
+        "no_worktree": [
+          "bool",
+          false
+        ],
+        "gate": [
+          "str",
+          false
+        ],
+        "gate_stop_reason": [
+          "str",
+          false
+        ],
+        "gate_released": [
+          "bool",
+          false
+        ],
+        "setup": [
+          "str",
+          false
+        ],
+        "setup_complete": [
+          "bool",
+          false
+        ],
+        "setup_failure_reason": [
+          "str",
+          false
+        ],
+        "setup_directory": [
+          "str",
+          false
+        ],
+        "setup_busy_retry_count": [
+          "int",
+          false
+        ],
+        "repository_branches": [
+          [
+            "list",
+            {
+              "repository": [
+                "str",
+                true
+              ],
+              "branch": [
+                "str",
+                true
+              ]
+            }
+          ],
+          false
+        ],
+        "pull_requests": [
+          [
+            "list",
+            {
+              "url": [
+                "str",
+                true
+              ],
+              "state": [
+                [
+                  "Literal",
+                  "open",
+                  "merged",
+                  "closed"
+                ],
+                true
+              ]
+            }
+          ],
+          false
+        ],
+        "account": [
+          "int",
+          false
+        ],
+        "agent_pid": [
+          "int",
+          false
+        ],
+        "command_process_group": [
+          "int",
+          false
+        ]
+      }
+    ],
+    "worktrees.json": [
+      "dict",
+      "str",
+      {
+        "owner": [
+          "str",
+          true
+        ],
+        "session_id": [
+          "str",
+          true
+        ],
+        "repository": [
+          "str",
+          false
+        ],
+        "released_at": [
+          "str",
+          false
+        ],
+        "removed_at": [
+          "str",
+          false
+        ],
+        "removal_error": [
+          "str",
+          false
+        ]
+      }
+    ],
+    "settings.json": {
+      "worktree_retention_days": [
+        "int",
+        false
+      ],
+      "agent_environment": [
+        [
+          "dict",
+          "str",
+          "str"
+        ],
+        false
+      ]
+    },
+    "accounts.json": {
+      "next_number": [
+        "int",
+        true
+      ],
+      "accounts": [
+        [
+          "dict",
+          "str",
+          {
+            "email": [
+              "str",
+              true
+            ],
+            "org_id": [
+              "str",
+              true
+            ],
+            "org_name": [
+              "str",
+              true
+            ]
+          }
+        ],
+        true
+      ]
+    },
+    "usage_windows.json": [
+      "dict",
+      "str",
+      {
+        "date": [
+          "str",
+          true
+        ],
+        "is_settled": [
+          "bool",
+          true
+        ],
+        "error": [
+          "str",
+          false
+        ]
+      }
+    ],
+    "task_counters.json": [
+      "dict",
+      "str",
+      "int"
+    ]
+  }
+}
