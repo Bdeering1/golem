@@ -24,7 +24,7 @@ step() {
 
 install_uv() {
     uv_installer=$(curl -fsSL https://astral.sh/uv/install.sh) && printf '%s\n' "$uv_installer" | sh || return
-    PATH="${XDG_BIN_HOME:-$HOME/.local/bin}:$PATH"
+    PATH="${UV_INSTALL_DIR:+$UV_INSTALL_DIR:}${XDG_BIN_HOME:+$XDG_BIN_HOME:}${XDG_DATA_HOME:+$XDG_DATA_HOME/../bin:}$HOME/.local/bin:$PATH"
     command -v uv >/dev/null
 }
 
@@ -69,8 +69,10 @@ main() {
 
     step "install golem $release_tag" uv tool install --reinstall "git+https://github.com/$REPOSITORY@$release_tag"
     tool_bin=$(uv tool dir --bin) || fail "failed to find uv's tool directory"
+    # uv tool update-shell edits nothing when the directory is already on this script's PATH.
+    say "add golem to PATH in new shells"
+    uv tool update-shell || say "warning: if golem is missing in a new shell, add $tool_bin to PATH"
     PATH="$tool_bin:$PATH"
-    step "add golem to PATH in new shells" uv tool update-shell
     step "install the launch agent" golem agent install
 
     if [ "$app" = yes ]; then

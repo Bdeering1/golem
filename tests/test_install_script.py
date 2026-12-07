@@ -11,8 +11,10 @@ AGENT_INSTALL = "golem agent install"
 TIMEOUT_SECONDS = 10
 FAKES = {
     "uname": 'printf "%s\\n" "$INSTALL_UNAME"',
-    "curl": 'printf "%s" "$INSTALL_RELEASE_URL"',
-    "uv": '[ "$*" = "tool dir --bin" ] && printf "%s\\n" "$INSTALL_BIN"; exit 0',
+    "curl": 'case "$*" in *astral.sh*) printf "%s\\n" "$INSTALL_UV_INSTALLER" ;;'
+    ' *) printf "%s" "$INSTALL_RELEASE_URL" ;; esac',
+    "uv": 'case "$*" in "tool dir --bin") printf "%s\\n" "$INSTALL_TOOL_BIN" ;;'
+    ' "tool update-shell") case ":$PATH:" in *":$INSTALL_TOOL_BIN:"*) exit 1 ;; esac ;; esac',
     "golem": '[ "$1" = "$INSTALL_FAILING_GOLEM_COMMAND" ] && exit 1; exit 0',
 }
 
@@ -30,11 +32,12 @@ def install_environment(tmp_path):
     return {
         "PATH": str(bin_path),
         "HOME": str(tmp_path),
-        "INSTALL_BIN": str(bin_path),
+        "INSTALL_TOOL_BIN": str(tmp_path / "tool-bin"),
         "INSTALL_LOG": str(tmp_path / "install-log"),
         "INSTALL_UNAME": "Darwin",
         "INSTALL_RELEASE_URL": "https://github.com/Bdeering1/golem/releases/tag/v1.0.0",
         "INSTALL_FAILING_GOLEM_COMMAND": "",
+        "INSTALL_UV_INSTALLER": "",
     }
 
 
@@ -57,7 +60,13 @@ def run_without_terminal(environment: dict[str, str], *arguments: str):
 
 @pytest.mark.parametrize(
     ("arguments", "is_app_installed"),
-    [(("--app",), True), (("--yes",), True), (("--no-app",), False), ((), False)],
+    [
+        (("--app",), True),
+        (("--yes",), True),
+        (("--no-app",), False),
+        (("--yes", "--no-app"), False),
+        ((), False),
+    ],
 )
 def test_app_question_without_terminal(install_environment, arguments, is_app_installed):
     result = run_without_terminal(install_environment, *arguments)
@@ -65,6 +74,7 @@ def test_app_question_without_terminal(install_environment, arguments, is_app_in
     assert result.returncode == 0, result.stderr
     assert AGENT_INSTALL in commands_run(install_environment)
     assert (APP_INSTALL in commands_run(install_environment)) is is_app_installed
+    assert "warning" not in result.stdout
     if not is_app_installed:
         assert APP_INSTALL in result.stdout
 
@@ -111,4 +121,21 @@ def test_no_latest_release_stops_before_installing_golem(install_environment):
     assert "no release" in result.stderr
     assert not any(
         command.startswith("uv tool install") for command in commands_run(install_environment)
+    )
+
+
+def test_missing_uv_installs_uv_then_latest_golem(install_environment, tmp_path):
+    uv_source = tmp_path / "uv-source"
+    (tmp_path / "install-bin" / "uv").rename(uv_source)
+    install_environment["PATH"] += ":/bin"
+    install_environment["INSTALL_UV_INSTALLER"] = (
+        f'mkdir -p "$HOME/.local/bin" && mv "{uv_source}" "$HOME/.local/bin/uv"'
+    )
+
+    result = run_without_terminal(install_environment, "--no-app")
+
+    assert result.returncode == 0, result.stderr
+    assert (
+        "uv tool install --reinstall git+https://github.com/Bdeering1/golem@v1.0.0"
+        in commands_run(install_environment)
     )
