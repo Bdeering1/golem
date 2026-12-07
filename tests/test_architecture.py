@@ -8,7 +8,7 @@ CAST_COUNTS = {
     "golem.backends.claude": 11,
     "golem.backends.claude_hooks": 8,
     "golem.backends.codex": 20,
-    "golem.backends.t3": 13,
+    "golem.backends.t3": 12,
     "golem.cli": 4,
     "golem.clients.codex_app": 1,
     "golem.delete": 2,
