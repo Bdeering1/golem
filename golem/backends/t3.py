@@ -96,7 +96,7 @@ def is_session_waiting_for_answer(tasks: ledger.Tasks, task_id: str, session_id:
     return task is not None and task["session_id"] == session_id and is_waiting_for_answer(task)
 
 
-def conversation_id(task: ledger.Task) -> str | None:
+def conversation_id(task: ledger.Task) -> str:
     return f"golem:{ledger.BACKEND_T3}:{task['session_id']}"
 
 
@@ -551,7 +551,7 @@ def run(
     task_id: str, task: ledger.Task, lock_file_descriptors: tuple[int, ...]
 ) -> common.RunOutcome:
     session_id = task["session_id"]
-    thread_id = cast("str", conversation_id(task))
+    thread_id = conversation_id(task)
     with progress_log.progress_writer(session_id) as record_progress:
         if error := task_directories.prepare_worktree(task_id, task):
             return failed_outcome(error)
@@ -606,7 +606,7 @@ def watch_waiting_thread(task_id: str, task: ledger.Task) -> common.RunOutcome |
     except t3_code.T3_CODE_ERRORS:
         return None
     session_id = task["session_id"]
-    thread_id = task.get("t3_code_thread_id") or cast("str", conversation_id(task))
+    thread_id = task.get("t3_code_thread_id") or conversation_id(task)
     progress_path = progress_log.progress_path(session_id)
     progress_recorded_at = (
         datetime.fromtimestamp(progress_path.stat().st_mtime, UTC)

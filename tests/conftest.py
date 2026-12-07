@@ -8,9 +8,18 @@ from pathlib import Path
 
 import pytest
 
-from golem import cli, ledger, t3_code
+from golem import cli, ledger, migrations, t3_code
 from golem.clients import codex_app
 from tests import support, t3_support
+
+GIT_CONFIG = """[user]
+    name = Test
+    email = test@example.com
+[maintenance]
+    auto = false
+[gc]
+    auto = 0
+"""
 
 
 @pytest.fixture(scope="session")
@@ -252,6 +261,7 @@ def fake_commands(monkeypatch, tmp_path, fake_bin_path):
     monkeypatch.delenv("T3CODE_HOME", raising=False)
     monkeypatch.setenv("XDG_STATE_HOME", str(state_path))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(config_path))
+    ledger.save_json(ledger.state_version_path(), len(migrations.MIGRATIONS))
     for name, path in paths.items():
         monkeypatch.setenv(f"GOLEM_{name.upper().replace('-', '_')}", str(path))
     monkeypatch.setenv("GOLEM_CODEX_", str(tmp_path / "codex-"))
@@ -299,31 +309,23 @@ def owned_worktree(git_repository, ledger_path):
     return create_worktree
 
 
+@pytest.fixture(scope="session", autouse=True)
+def isolated_git_config(tmp_path_factory):
+    config_path = tmp_path_factory.mktemp("git") / "config"
+    config_path.write_text(GIT_CONFIG, encoding="utf-8")
+    with pytest.MonkeyPatch.context() as session_monkeypatch:
+        session_monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(config_path))
+        session_monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+        yield
+
+
 @pytest.fixture(scope="session")
 def git_repository_template(tmp_path_factory):
     repository_path = tmp_path_factory.mktemp("repository")
     subprocess.run(["/usr/bin/git", "init", "-q"], cwd=repository_path, check=True)
     (repository_path / "README").write_text("test\n", encoding="utf-8")
     subprocess.run(["/usr/bin/git", "add", "README"], cwd=repository_path, check=True)
-    subprocess.run(
-        [
-            "/usr/bin/git",
-            "-c",
-            "user.email=test@example.com",
-            "-c",
-            "user.name=Test",
-            "-c",
-            "maintenance.auto=false",
-            "-c",
-            "gc.auto=0",
-            "commit",
-            "--no-gpg-sign",
-            "-qm",
-            "test",
-        ],
-        cwd=repository_path,
-        check=True,
-    )
+    subprocess.run(["/usr/bin/git", "commit", "-qm", "test"], cwd=repository_path, check=True)
     return repository_path
 
 
