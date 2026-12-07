@@ -69,6 +69,8 @@ ENDED_SUBAGENT = {
     "completedAt": SUBAGENT_ENDED_AT,
     "updatedAt": SUBAGENT_ENDED_AT,
 }
+USER_MESSAGE_ITEM = {"id": "prompt", "runId": FIRST_RUN_ID, "type": "user_message"}
+TITLE_REQUEST_TYPE = "thread.metadata.update"
 MAX_FOLLOW_UP_SLEEPS = 20
 QUESTION = "Which branch?"
 ANSWERED_REPLY = "pushed to the branch you chose"
@@ -604,6 +606,68 @@ def test_background_subagent_keeps_task_running_until_the_later_run_ends(
             sessions=[READY_SESSION],
         ),
     ]
+
+    task = run_t3_task(ledger_path)
+
+    assert task["status"] == ledger.STATUS_FINISHED
+    assert task["result"] == LATER_REPLY
+
+
+def title_requests(server):
+    return [command for command in server.commands if command.get("regenerateTitle")]
+
+
+def hold_thread_open_across_polls(follow_ups):
+    follow_ups[:] = [
+        projection(
+            USER_MESSAGE_ITEM, RUNNING_SUBAGENT, runs=[FIRST_RUN_ENDED], sessions=[READY_SESSION]
+        ),
+        projection(
+            USER_MESSAGE_ITEM,
+            ENDED_SUBAGENT,
+            later_run_message(LATER_REPLY),
+            runs=[FIRST_RUN_ENDED, LATER_RUN_ENDED],
+            sessions=[READY_SESSION],
+        ),
+    ]
+
+
+def test_new_thread_gets_one_generated_title_request(t3_server, follow_ups, ledger_path):
+    hold_thread_open_across_polls(follow_ups)
+
+    task = run_t3_task(ledger_path)
+
+    assert task["status"] == ledger.STATUS_FINISHED
+    assert t3_support.sent_commands(t3_server)[-1] == {
+        "type": TITLE_REQUEST_TYPE,
+        "threadId": t3.conversation_id(task),
+        "regenerateTitle": True,
+    }
+    assert len(title_requests(t3_server)) == 1
+
+
+def test_reused_thread_keeps_its_title(t3_server, follow_ups, ledger_path):
+    (t3_server.home / "thread-present").touch()
+    hold_thread_open_across_polls(follow_ups)
+
+    task = run_t3_task(ledger_path)
+
+    assert task["status"] == ledger.STATUS_FINISHED
+    assert t3_server.commands == []
+
+
+def test_failed_title_request_does_not_change_task_outcome(
+    t3_server, follow_ups, ledger_path, monkeypatch
+):
+    hold_thread_open_across_polls(follow_ups)
+    dispatch = t3_server.dispatch_command_exit
+
+    def fail_title_request(origin, token, command) -> dict:
+        if command.get("regenerateTitle"):
+            raise t3_code.T3CodeError("title generation failed")
+        return dispatch(origin, token, command)
+
+    monkeypatch.setattr(t3_code, "dispatch_command_exit", fail_title_request)
 
     task = run_t3_task(ledger_path)
 

@@ -206,6 +206,7 @@ class ThreadWatcher:
     run_items: dict[str, ledger.JsonObject] = field(default_factory=dict)
     recorded_item_ids: set[str] = field(default_factory=set)
     run_id: str | None = None
+    is_title_pending: bool = False
 
     def current_token(self) -> str:
         now = time.monotonic()
@@ -229,6 +230,7 @@ class ThreadWatcher:
     def poll(self) -> ledger.JsonObject | None:
         with suppress(*t3_code.T3_CODE_ERRORS):
             projection = self.projection()
+            self.request_generated_title(projection)
             for item in json_objects(projection.get("turnItems")):
                 item_id = cast("str", item["id"])
                 if item_id in self.previous_item_ids:
@@ -249,6 +251,25 @@ class ThreadWatcher:
                 self.native_session_id = native_session_id
             return projection
         return None
+
+    def request_generated_title(self, projection: ledger.JsonObject) -> None:
+        # T3 Code titles from the thread's messages and produces nothing while it has none.
+        if not self.is_title_pending or not any(
+            item.get("type") == "user_message" for item in json_objects(projection.get("turnItems"))
+        ):
+            return
+        self.is_title_pending = False
+        with suppress(*t3_code.T3_CODE_ERRORS):
+            t3_code.dispatch_command(
+                self.origin,
+                self.current_token(),
+                {
+                    "type": "thread.metadata.update",
+                    "commandId": str(uuid.uuid4()),
+                    "threadId": self.thread_id,
+                    "regenerateTitle": True,
+                },
+            )
 
     def is_task_running(self) -> bool:
         task = ledger.load_tasks().get(self.task_id)
@@ -552,6 +573,7 @@ def run(
 ) -> common.RunOutcome:
     session_id = task["session_id"]
     thread_id = conversation_id(task)
+    is_new_thread = False
     with progress_log.progress_writer(session_id) as record_progress:
         if error := task_directories.prepare_worktree(task_id, task):
             return failed_outcome(error)
@@ -567,11 +589,13 @@ def run(
                 t3_code.upsert_claude_instance(origin, token, instance)
             if not common.is_usage_limit_resume(task) and not t3_code.is_thread_present(thread_id):
                 create_thread(task_id, task, thread_id, origin, token, instance)
+                is_new_thread = True
         except t3_code.T3_CODE_ERRORS as error:
             return failed_outcome(
                 f"golem: T3 Code {t3_code.version()} could not run thread {thread_id}: {error}"
             )
         watcher = task_thread_watcher(task_id, task, thread_id, origin, token, record_progress)
+        watcher.is_title_pending = is_new_thread
         watcher.skip_previous_items()
         returncode, stdout, stderr = send_message(task, thread_id, watcher, lock_file_descriptors)
         output = send_output(stdout)
