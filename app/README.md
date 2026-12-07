@@ -3,14 +3,21 @@
 A native macOS menu bar version of `golem board`. It reads golem's `tasks.json` and progress
 logs and runs `golem <action> <id>` for actions, so it needs no changes to golem itself.
 
-Building needs Rust 1.91 or newer and Xcode. Xcode 26 ships without the Metal compiler the
-build needs, so download it once:
+Install the app from the release matching your golem version, and run this again after
+upgrading golem:
+
+```sh
+golem app install
+```
+
+To build from source, you need Rust 1.91 or newer and Xcode. Xcode 26 ships without the
+Metal compiler the build needs, so download it once:
 
 ```sh
 xcodebuild -downloadComponent MetalToolchain
 ```
 
-Then build and install the app:
+Then build the app and copy it to Applications:
 
 ```sh
 ./build-app.sh

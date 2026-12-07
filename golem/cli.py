@@ -14,6 +14,7 @@ if TYPE_CHECKING:
 
 from golem import (
     accounts,
+    app_install,
     board,
     config,
     delete,
@@ -312,6 +313,12 @@ def add_account_commands(add_parser: Callable[..., argparse.ArgumentParser]) -> 
     remove_account_command = account_commands.add_parser("remove")
     remove_account_command.add_argument("account_value", metavar="EMAIL")
     set_command_handler(remove_account_command, remove_account_from_arguments)
+
+
+def add_app_commands(add_parser: Callable[..., argparse.ArgumentParser]) -> None:
+    app_command = add_parser("app")
+    app_commands = app_command.add_subparsers(dest="app_command", required=True)
+    set_command_handler(app_commands.add_parser("install"), lambda _: app_install.install_app())
 
 
 def add_prune_command(add_parser: Callable[..., argparse.ArgumentParser]) -> None:
@@ -635,6 +642,7 @@ COMMAND_REGISTRARS = (
     add_worktree_commands,
     add_window_commands,
     add_account_commands,
+    add_app_commands,
     add_agent_command,
     add_launch_agent_command,
     add_execute_command,
