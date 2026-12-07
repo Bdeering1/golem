@@ -15,7 +15,7 @@ CAST_COUNTS = {
     "golem.clients.codex_app": 1,
     "golem.delete": 2,
     "golem.gates": 2,
-    "golem.ledger": 4,
+    "golem.ledger": 6,
     "golem.t3_code": 22,
     "golem.task_ids": 1,
     "golem.task_setup": 2,
@@ -109,7 +109,7 @@ def test_cast_count_only_falls():
 
     assert not risen, (
         f"{risen} added cast() calls. cast() hides the shape of external JSON, which let T3 and "
-        "Claude response changes break runs. Check the fields with isinstance instead of "
-        "raising CAST_COUNTS."
+        "Claude response changes break runs. Read JSON through ledger.parse_json and "
+        "ledger.json_object, then check each field with isinstance instead of raising CAST_COUNTS."
     )
     assert counts == CAST_COUNTS, "cast() calls were removed: lower CAST_COUNTS to match"

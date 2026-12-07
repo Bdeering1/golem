@@ -17,5 +17,5 @@ Issues live in GitHub Issues (Bdeering1/golem).
 | Rule | Enforced by |
 | --- | --- |
 | No import cycles, and `golem.backends` never imports `golem.clients`. Put logic that two modules share in the one the other already imports (`ledger` for task-record predicates, `chains` for chain predicates). | `tests/test_architecture.py` |
-| Don't add `cast()` calls. Check the fields of external JSON with `isinstance` where it enters golem. | `test_cast_count_only_falls` in `tests/test_architecture.py` |
+| Don't add `cast()` calls. Read external JSON through `ledger.parse_json` and `ledger.json_object`, then check each field with `isinstance`. | `test_cast_count_only_falls` in `tests/test_architecture.py` |
 | Don't add backward compatibility for old ledger or config records. | Judgment |

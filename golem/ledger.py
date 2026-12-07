@@ -191,6 +191,14 @@ def load_json(path: Path) -> JsonObject:
     return cast("JsonObject", json.loads(path.read_text(encoding="utf-8")))
 
 
+def parse_json(text: str) -> object:
+    return cast("object", json.loads(text))
+
+
+def json_object(value: object) -> JsonObject | None:
+    return cast("JsonObject", value) if isinstance(value, dict) else None
+
+
 def ledger_temporary_prefix(task_ledger_path: Path) -> str:
     return f".{task_ledger_path.name}."
 
