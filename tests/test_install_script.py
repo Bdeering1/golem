@@ -14,7 +14,8 @@ FAKES = {
     "curl": 'case "$*" in *astral.sh*) printf "%s\\n" "$INSTALL_UV_INSTALLER" ;;'
     ' *) printf "%s" "$INSTALL_RELEASE_URL" ;; esac',
     "uv": 'case "$*" in "tool dir --bin") printf "%s\\n" "$INSTALL_TOOL_BIN" ;;'
-    ' "tool update-shell") case ":$PATH:" in *":$INSTALL_TOOL_BIN:"*) exit 1 ;; esac ;; esac',
+    ' "tool update-shell") case ":$PATH:" in *":$INSTALL_TOOL_BIN:"*) ;;'
+    ' *) printf "%s\\n" "$INSTALL_TOOL_BIN" >> "$HOME/.zshenv" ;; esac ;; esac',
     "golem": '[ "$1" = "$INSTALL_FAILING_GOLEM_COMMAND" ] && exit 1; exit 0',
 }
 
@@ -68,13 +69,13 @@ def run_without_terminal(environment: dict[str, str], *arguments: str):
         ((), False),
     ],
 )
-def test_app_question_without_terminal(install_environment, arguments, is_app_installed):
+def test_app_question_without_terminal(install_environment, tmp_path, arguments, is_app_installed):
     result = run_without_terminal(install_environment, *arguments)
 
     assert result.returncode == 0, result.stderr
     assert AGENT_INSTALL in commands_run(install_environment)
     assert (APP_INSTALL in commands_run(install_environment)) is is_app_installed
-    assert "warning" not in result.stdout
+    assert (tmp_path / ".zshenv").exists()
     if not is_app_installed:
         assert APP_INSTALL in result.stdout
 
@@ -124,12 +125,15 @@ def test_no_latest_release_stops_before_installing_golem(install_environment):
     )
 
 
-def test_missing_uv_installs_uv_then_latest_golem(install_environment, tmp_path):
+def test_missing_uv_installs_uv_then_latest_golem_on_new_shell_path(install_environment, tmp_path):
     uv_source = tmp_path / "uv-source"
     (tmp_path / "install-bin" / "uv").rename(uv_source)
+    uv_dir = tmp_path / "uv-dir"
     install_environment["PATH"] += ":/bin"
+    install_environment["UV_INSTALL_DIR"] = str(uv_dir)
+    install_environment["INSTALL_TOOL_BIN"] = str(tmp_path / ".local" / "bin")
     install_environment["INSTALL_UV_INSTALLER"] = (
-        f'mkdir -p "$HOME/.local/bin" && mv "{uv_source}" "$HOME/.local/bin/uv"'
+        f'mkdir -p "{uv_dir}" && mv "{uv_source}" "{uv_dir}/uv"'
     )
 
     result = run_without_terminal(install_environment, "--no-app")
@@ -139,3 +143,4 @@ def test_missing_uv_installs_uv_then_latest_golem(install_environment, tmp_path)
         "uv tool install --reinstall git+https://github.com/Bdeering1/golem@v1.0.0"
         in commands_run(install_environment)
     )
+    assert (tmp_path / ".zshenv").exists()

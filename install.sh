@@ -24,7 +24,8 @@ step() {
 
 install_uv() {
     uv_installer=$(curl -fsSL https://astral.sh/uv/install.sh) && printf '%s\n' "$uv_installer" | sh || return
-    PATH="${UV_INSTALL_DIR:+$UV_INSTALL_DIR:}${XDG_BIN_HOME:+$XDG_BIN_HOME:}${XDG_DATA_HOME:+$XDG_DATA_HOME/../bin:}$HOME/.local/bin:$PATH"
+    uv_dir=${UV_INSTALL_DIR:-${XDG_BIN_HOME:-${XDG_DATA_HOME:+$XDG_DATA_HOME/../bin}}}
+    PATH="${uv_dir:-$HOME/.local/bin}:$PATH"
     command -v uv >/dev/null
 }
 
