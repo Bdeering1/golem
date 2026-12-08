@@ -74,7 +74,7 @@ main() {
             *already\ up-to-date*) ;;
             *)
                 printf '%s\n' "$update_output" >&2
-                say "warning: uv could not add $tool_bin to PATH in your shell config. Add it yourself so new terminals find golem"
+                say "warning: uv could not add $tool_bin to PATH in your shell config. Add it yourself so new terminals find golem" >&2
                 ;;
         esac
     fi

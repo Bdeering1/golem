@@ -118,7 +118,7 @@ def test_stops_and_says_why(install_environment, variable, value, message, skipp
 
 
 @pytest.mark.parametrize("is_uv_install_dir_set", [True, False])
-def test_missing_uv_installs_uv_then_latest_golem_on_new_shell_path(
+def test_missing_uv_installs_uv_then_latest_golem(
     install_environment, tmp_path, is_uv_install_dir_set
 ):
     uv_source = tmp_path / "uv-source"
