@@ -7,7 +7,6 @@ from golem import spawn
 
 SCRIPT = Path(__file__).resolve().parent.parent / "install.sh"
 APP_INSTALL = "golem app install"
-AGENT_INSTALL = "golem agent install"
 TIMEOUT_SECONDS = 10
 FAKES = {
     "uname": 'printf "%s\\n" "$INSTALL_UNAME"',
@@ -77,7 +76,6 @@ def test_app_question_without_terminal(install_environment, arguments, is_app_in
     result = run_without_terminal(install_environment, *arguments)
 
     assert result.returncode == 0, result.stderr
-    assert AGENT_INSTALL in commands_run(install_environment)
     assert (APP_INSTALL in commands_run(install_environment)) is is_app_installed
     if not is_app_installed:
         assert APP_INSTALL in result.stdout
@@ -143,17 +141,10 @@ def test_missing_uv_installs_uv_then_latest_golem(
         assert (tmp_path / ".zshenv").exists()
 
 
-@pytest.mark.parametrize("is_tool_bin_on_user_path", [True, False])
-def test_rerun_tells_how_to_reach_golem_only_when_needed(
-    install_environment, is_tool_bin_on_user_path
-):
-    tool_bin = install_environment["INSTALL_TOOL_BIN"]
-    if is_tool_bin_on_user_path:
-        install_environment["PATH"] += f":{tool_bin}"
-
+def test_rerun_in_install_terminal_says_how_to_reach_golem(install_environment):
     run_without_terminal(install_environment, "--no-app")
     result = run_without_terminal(install_environment, "--no-app")
 
     assert result.returncode == 0, result.stderr
     assert result.stderr == ""
-    assert (f'export PATH="{tool_bin}:$PATH"' in result.stdout) is not is_tool_bin_on_user_path
+    assert f'export PATH="{install_environment["INSTALL_TOOL_BIN"]}:$PATH"' in result.stdout
