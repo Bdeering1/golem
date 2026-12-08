@@ -4,18 +4,33 @@ A CLI-based orchestrator for coding agents.
 
 Queue agent sessions, chain them together, run them on different accounts, and schedule them around your usage limits. Sessions run in the background in isolated worktrees. Setup scripts, gates, and aliases let you build your own workflows on top.
 
-## Install
+## Installation
 
-golem runs on macOS and needs:
+**Pre-requisites:**
 
+- macOS 13 or later
 - [Claude Code](https://code.claude.com/docs/en/setup) or [Codex](https://developers.openai.com/codex)
-- [gh](https://cli.github.com/) (optional, for PR status)
+- [gh](https://cli.github.com/) (optional)
 
+**Quick install:**
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Bdeering1/golem/main/install.sh | sh
 ```
 
-## Quick start
+**From source** (requires [uv](https://github.com/astral-sh/uv))**:**
+``` sh
+git clone https://github.com/Bdeering1/golem
+cd golem && uv tool install --editable .
+uv tool update-shell  # restart your shell if this changes your PATH
+golem agent install
+
+# Golem app (Xcode and Rust 1.91+):
+xcodebuild -downloadComponent MetalToolchain  # only needed on Xcode 26
+./app/build-app.sh
+cp -R app/target/release/Golem.app /Applications
+```
+
+## Usage
 
 golem calls each queued session a task. Tasks run unattended, so golem turns off permission prompts unless you pass your own permission flag.
 
@@ -29,6 +44,21 @@ golem board
 # Open a task's session
 golem pickup fix-login
 ```
+
+## Commands
+
+| Command | What it does |
+| --- | --- |
+| `golem run` | Queues a task |
+| `golem board` | Shows all tasks on a live board |
+| `golem list` | Prints all tasks |
+| `golem watch` | Streams a running task's progress |
+| `golem show` | Prints a task's final result |
+| `golem pickup` | Opens a task's session |
+| `golem prune` | Deletes cancelled tasks and done chains |
+| `golem account` | Adds, lists, and removes Claude accounts |
+
+Run `golem --help` for the full list of commands.
 
 ## More examples
 
@@ -55,21 +85,6 @@ golem run "Add password reset" \
   -- --permission-mode auto
 ```
 
-## Commands
-
-| Command | What it does |
-| --- | --- |
-| `golem run` | Queues a task |
-| `golem board` | Shows all tasks on a live board |
-| `golem list` | Prints all tasks |
-| `golem watch` | Streams a running task's progress |
-| `golem show` | Prints a task's final result |
-| `golem pickup` | Opens a task's session |
-| `golem prune` | Deletes cancelled tasks and done chains |
-| `golem account` | Adds, lists, and removes Claude accounts |
-
-`golem --help` lists the rest.
-
 ## Config
 
 Located at  `~/.config/golem/config.toml` or `$XDG_CONFIG_HOME`.
@@ -93,6 +108,5 @@ claude = ["6am", "11am"] # Open a usage window at these times each day (default 
 Worktrees stay on disk after you delete their task. To clean them up:
 
 ```bash
-# Remove after 14 days, unless there are local changes
 golem worktree auto-remove --after 14
 ```
