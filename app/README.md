@@ -27,7 +27,7 @@ cp -R "target/release/Golem.app" /Applications
 Open the copy in Applications first, because the first copy you open becomes the login item.
 You can turn the login item off in System Settings > General > Login Items.
 
-Click the menu bar icon or press ctrl-option-G to open the board, and press `?` to list the
+Click the menu bar icon or press ctrl-option-O to open the board, and press `?` to list the
 shortcuts. Cmd-plus and cmd-minus zoom the board, and cmd-0 resets it. The board remembers
 the zoom level.
 
