@@ -8,13 +8,11 @@ Queue agent sessions, chain them together, run them on different accounts, and s
 
 golem runs on macOS and needs:
 
-- [uv](https://docs.astral.sh/uv/getting-started/installation/)
 - [Claude Code](https://code.claude.com/docs/en/setup) or [Codex](https://developers.openai.com/codex)
 - [gh](https://cli.github.com/) (optional, for PR status)
 
 ```bash
-uv tool install git+https://github.com/Bdeering1/golem
-golem agent install
+curl -fsSL https://raw.githubusercontent.com/Bdeering1/golem/main/install.sh | sh
 ```
 
 ## Quick start
