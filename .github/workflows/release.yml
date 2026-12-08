@@ -43,5 +43,7 @@ jobs:
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" Golem.app.tar.gz Golem.app.tar.gz.sha256 --clobber
           else
-            gh release create "$TAG" Golem.app.tar.gz Golem.app.tar.gz.sha256 --title "$TAG" --notes ""
+            is_prerelease=false
+            case ${TAG#v} in 0.*|*a[0-9]*|*b[0-9]*|*rc[0-9]*) is_prerelease=true ;; esac
+            gh release create "$TAG" Golem.app.tar.gz Golem.app.tar.gz.sha256 --title "$TAG" --notes "" --prerelease="$is_prerelease"
           fi
