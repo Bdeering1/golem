@@ -98,7 +98,7 @@ main() {
     say "done"
     case ":$user_path:" in
         *":$tool_bin:"*) ;;
-        *) say "open a new terminal to use golem, or run this in the current one: export PATH=\"$tool_bin:\$PATH\"" ;;
+        *) say "to use golem in this terminal, run: export PATH=\"$tool_bin:\$PATH\"" ;;
     esac
 }
 
