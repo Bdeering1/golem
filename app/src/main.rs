@@ -42,7 +42,7 @@ fn main() {
                 manager
                     .register(HotKey::new(
                         Some(Modifiers::CONTROL | Modifiers::ALT),
-                        Code::KeyG,
+                        Code::KeyO,
                     ))
                     .is_ok()
             });
