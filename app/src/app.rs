@@ -239,7 +239,7 @@ pub struct BoardView {
     is_follow_paused: bool,
     /// The activity shown when Follow paused; it stays put while new lines arrive.
     paused_lines: Vec<String>,
-    is_showing_fields: bool,
+    is_session_open: bool,
     /// Clamped sections the user expanded, by toggle id; E expands or collapses all of them.
     expanded_sections: HashSet<&'static str>,
     /// Activity items, by index, whose folded tool calls were opened in place.
@@ -463,7 +463,7 @@ impl BoardView {
             is_following: false,
             is_follow_paused: false,
             paused_lines: Vec::new(),
-            is_showing_fields: false,
+            is_session_open: false,
             expanded_sections: HashSet::new(),
             expanded_folds: HashSet::new(),
             shown_root_id: None,
@@ -1119,12 +1119,12 @@ impl BoardView {
 
     /// Follow shows only the log, so revealing session info also leaves Follow.
     fn toggle_session(&mut self, cx: &mut Context<Self>) {
-        self.is_showing_fields = !self.is_showing_fields || !self.is_expanded || self.is_following;
+        self.is_session_open = !self.is_session_open || !self.is_expanded || self.is_following;
         self.is_following = false;
         if !self.is_expanded {
             self.set_expanded(true, cx);
         }
-        if self.is_showing_fields {
+        if self.is_session_open {
             self.detail_scroll.scroll_to_bottom();
         }
     }
@@ -1681,7 +1681,7 @@ impl BoardView {
             } else {
                 "Show details"
             };
-            let session_label = if self.is_showing_fields && self.is_expanded {
+            let session_label = if self.is_session_open && self.is_expanded {
                 "Hide session info"
             } else {
                 "Show session info"
@@ -2840,12 +2840,12 @@ impl BoardView {
                     linear_color_stop(backing, 1.),
                 )))
                 .child(div().h_full().flex().items_center().bg(backing).child(
-                    Self::quick_action_button(action, &row.root_id, false, theme, cx),
+                    Self::quick_action_button(action, &row.root_id, false, false, theme, cx),
                 ))
         });
-        let quick_action = quick_action
-            .filter(|_| is_selected)
-            .map(|action| Self::quick_action_button(action, &row.root_id, true, theme, cx));
+        let quick_action = quick_action.filter(|_| is_selected).map(|action| {
+            Self::quick_action_button(action, &row.root_id, true, self.is_typing(), theme, cx)
+        });
         div()
             .id(card_id.clone())
             .group(card_id)
@@ -2963,6 +2963,7 @@ impl BoardView {
         action: Action,
         root_id: &str,
         is_selected: bool,
+        is_typing: bool,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -2990,7 +2991,9 @@ impl BoardView {
                 this.select(root_id.clone(), cx);
                 this.request(action, cx);
             }))
-            .when(is_selected, |this| this.tooltip(key_tooltip(action)))
+            .when(is_selected && !is_typing, |this| {
+                this.tooltip(key_tooltip(action))
+            })
             .child(action.label())
             .into_any_element()
     }
@@ -3511,7 +3514,7 @@ impl BoardView {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let is_open = self.is_showing_fields;
+        let is_open = self.is_session_open;
         let chevron = icon(theme::ICON_CHEVRON, 8., theme.text_3).when(is_open, |this| {
             this.with_transformation(Transformation::rotate(radians(FRAC_PI_2)))
         });
@@ -3981,7 +3984,7 @@ impl BoardView {
                     }
                 })
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.request(action, cx)))
-                .tooltip(key_tooltip(action))
+                .when(!self.is_typing(), |this| this.tooltip(key_tooltip(action)))
                 .child(label)
         });
         div()

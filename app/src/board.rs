@@ -1262,16 +1262,20 @@ pub fn branch_name(task: &Task) -> Option<&str> {
         .map(|entry| entry.branch.as_str())
 }
 
-/// The value of an agent flag given as `--name value` or `--name=value`.
+/// The value of the last agent flag given as `--name value` or `--name=value`, as the CLIs read it.
 fn agent_argument_value<'a>(agent_args: &'a [String], name: &str) -> Option<&'a str> {
-    agent_args.iter().enumerate().find_map(|(index, argument)| {
-        if argument == name {
-            return agent_args.get(index + 1).map(String::as_str);
-        }
-        argument
-            .strip_prefix(name)
-            .and_then(|rest| rest.strip_prefix('='))
-    })
+    agent_args
+        .iter()
+        .enumerate()
+        .rev()
+        .find_map(|(index, argument)| {
+            if argument == name {
+                return agent_args.get(index + 1).map(String::as_str);
+            }
+            argument
+                .strip_prefix(name)
+                .and_then(|rest| rest.strip_prefix('='))
+        })
 }
 
 fn t3_provider(task: &Task) -> &str {
@@ -1291,7 +1295,7 @@ fn account_text(task: &Task, account_emails: &AccountEmails) -> String {
         return DEFAULT_ACCOUNT_TEXT.to_string();
     };
     account_emails
-        .get(&number.to_string())
+        .get(&number)
         .cloned()
         .unwrap_or_else(|| format!("{number} (removed)"))
 }
@@ -1614,7 +1618,7 @@ mod tests {
 
     #[test]
     fn session_shows_each_backends_model_and_account() {
-        let account_emails = AccountEmails::from([("1".into(), "me@example.com".into())]);
+        let account_emails = AccountEmails::from([(1, "me@example.com".into())]);
         let cases = [
             SessionCase {
                 backend: "claude",

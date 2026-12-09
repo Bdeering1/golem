@@ -151,6 +151,18 @@ def test_run_records_the_model_t3_code_ran(t3_server, ledger_path):
     assert task["model"] == "claude-opus-5-5"
 
 
+def test_run_ignores_the_model_of_turns_before_its_message(t3_server, ledger_path):
+    previous_turns = [{"model": "claude-sonnet-5-5"}]
+    t3_server.projections[:] = [
+        projection(turns=previous_turns),
+        projection(COMMAND_ITEM, MESSAGE_ITEM, turns=previous_turns),
+    ]
+
+    task = run_t3_task(ledger_path)
+
+    assert "model" not in task
+
+
 @pytest.fixture
 def follow_ups(t3_server, monkeypatch):
     sleep_count = 0

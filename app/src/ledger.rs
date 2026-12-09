@@ -129,7 +129,7 @@ impl Task {
 
 pub type Tasks = BTreeMap<String, Task>;
 /// Each added Claude account's email, keyed by its account number.
-pub type AccountEmails = BTreeMap<String, String>;
+pub type AccountEmails = BTreeMap<u64, String>;
 
 #[derive(Deserialize)]
 struct Account {
@@ -139,7 +139,7 @@ struct Account {
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct AccountRecords {
-    accounts: BTreeMap<String, Account>,
+    accounts: BTreeMap<u64, Account>,
 }
 
 pub fn home_directory() -> PathBuf {

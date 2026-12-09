@@ -180,7 +180,10 @@ def codex_item_progress(item: dict[str, object]) -> str | None:
 def rollout_model(rollout_paths: list[Path]) -> str | None:
     latest_model = None
     for path in sorted(rollout_paths):
-        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        try:
+            lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            continue
         for line in (line for line in lines if "turn_context" in line):
             with suppress(json.JSONDecodeError):
                 entry = ledger.json_object(ledger.parse_json(line)) or {}

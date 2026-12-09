@@ -122,7 +122,6 @@ def test_codex_run_records_the_model_from_its_rollout(
     )
     rollout_path.parent.mkdir(parents=True)
     turn_contexts = [
-        {"type": "session_meta", "payload": {"id": "codex-thread"}},
         {"type": "turn_context", "payload": {"model": "gpt-6"}},
         {"type": "turn_context", "payload": {"model": "gpt-6-astra"}},
     ]
