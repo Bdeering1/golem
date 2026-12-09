@@ -97,10 +97,11 @@ CODEX_TRANSCRIPT = (
 )
 
 
-def projection(*items: object, runs=(), sessions=()):
+def projection(*items: object, runs=(), sessions=(), turns=()):
     return {
         "runs": list(runs),
         "providerSessions": list(sessions),
+        "providerTurns": list(turns),
         "thread": {"activeProviderThreadId": "provider-thread"},
         "providerThreads": [
             {
@@ -139,6 +140,15 @@ def t3_server(server, installed_launch_agent):
     server.projections.append(projection(COMMAND_ITEM, MESSAGE_ITEM))
     write_send_result(server, 0, reply=T3_REPLY)
     return server
+
+
+def test_run_records_the_model_t3_code_ran(t3_server, ledger_path):
+    turns = [{"model": "claude-opus-5"}, {"model": None}, {"model": "claude-opus-5-5"}]
+    t3_server.projections[-1] = projection(COMMAND_ITEM, MESSAGE_ITEM, turns=turns)
+
+    task = run_t3_task(ledger_path, "--model", "opus")
+
+    assert task["model"] == "claude-opus-5-5"
 
 
 @pytest.fixture

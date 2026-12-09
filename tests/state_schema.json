@@ -90,6 +90,10 @@
           "str",
           false
         ],
+        "model": [
+          "str",
+          false
+        ],
         "result": [
           "str",
           false

@@ -114,6 +114,38 @@ def test_codex_run_records_result_and_thread(
         assert capsys.readouterr().out.endswith(f"{result}\n")
 
 
+def test_codex_run_records_the_model_from_its_rollout(
+    installed_launch_agent, fake_commands, ledger_path, monkeypatch, tmp_path
+):
+    rollout_path = (
+        Path.home() / ".codex/sessions/2030/01/01/rollout-2030-01-01T10-00-00-codex-thread.jsonl"
+    )
+    rollout_path.parent.mkdir(parents=True)
+    turn_contexts = [
+        {"type": "session_meta", "payload": {"id": "codex-thread"}},
+        {"type": "turn_context", "payload": {"model": "gpt-6"}},
+        {"type": "turn_context", "payload": {"model": "gpt-6-astra"}},
+    ]
+    rollout_path.write_text(
+        "".join(f"{json.dumps(line)}\n" for line in turn_contexts), encoding="utf-8"
+    )
+    support.write_codex_events(
+        monkeypatch,
+        tmp_path,
+        [
+            {"type": "thread.started", "thread_id": "codex-thread"},
+            {"type": "turn.started"},
+            {"type": "item.completed", "item": {"type": "agent_message", "text": "done"}},
+            {"type": "turn.completed", "usage": {}},
+        ],
+    )
+    cli.main(["run", support.PROMPT, "--backend", "codex", "--now"])
+    task = support.read_task(ledger_path)
+
+    assert cli.main(["_execute", support.TASK_ID, task["session_id"]]) == 0
+    assert support.read_task(ledger_path)["model"] == "gpt-6-astra"
+
+
 @pytest.mark.parametrize(
     ("primary", "secondary", "expected_offset"),
     [

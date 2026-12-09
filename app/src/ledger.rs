@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use serde::Deserialize;
 
 pub const LEDGER_FILE_NAME: &str = "tasks.json";
+const ACCOUNTS_FILE_NAME: &str = "accounts.json";
 pub const PROGRESS_DIRECTORY_NAME: &str = "progress";
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Hash)]
@@ -67,6 +68,8 @@ pub struct Task {
     pub cwd: String,
     pub prompt: String,
     pub agent_args: Vec<String>,
+    pub model: Option<String>,
+    pub account: Option<u64>,
     pub status: Option<Status>,
     pub session_id: String,
     pub backend: String,
@@ -125,6 +128,19 @@ impl Task {
 }
 
 pub type Tasks = BTreeMap<String, Task>;
+/// Each added Claude account's email, keyed by its account number.
+pub type AccountEmails = BTreeMap<String, String>;
+
+#[derive(Deserialize)]
+struct Account {
+    email: String,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct AccountRecords {
+    accounts: BTreeMap<String, Account>,
+}
 
 pub fn home_directory() -> PathBuf {
     std::env::home_dir().unwrap_or_else(|| PathBuf::from("/"))
@@ -152,4 +168,15 @@ pub fn load_tasks() -> Result<Tasks, String> {
         Err(error) => return Err(error.to_string()),
     };
     serde_json::from_str(&text).map_err(|error| error.to_string())
+}
+
+pub fn load_account_emails() -> AccountEmails {
+    std::fs::read_to_string(state_directory().join(ACCOUNTS_FILE_NAME))
+        .ok()
+        .and_then(|text| serde_json::from_str::<AccountRecords>(&text).ok())
+        .unwrap_or_default()
+        .accounts
+        .into_iter()
+        .map(|(number, account)| (number, account.email))
+        .collect()
 }

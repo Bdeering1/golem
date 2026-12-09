@@ -92,6 +92,7 @@ class Task(TypedDict):
     t3_code_thread_state: NotRequired[ThreadState]
     t3_code_thread_settle: NotRequired[ThreadSettle]
     native_session_id: NotRequired[str]
+    model: NotRequired[str]
     result: NotRequired[str]
     returncode: NotRequired[int]
     usage_limit_resume_count: NotRequired[int]

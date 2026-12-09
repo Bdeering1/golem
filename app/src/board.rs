@@ -8,7 +8,7 @@ use std::sync::LazyLock;
 use chrono::{DateTime, Local, NaiveDate};
 use regex::Regex;
 
-use crate::ledger::{self, PullRequest, Status, Task, Tasks};
+use crate::ledger::{self, AccountEmails, PullRequest, Status, Task, Tasks};
 
 const CHAIN_DONE_AGE_DAYS: i64 = 7;
 const MIN_WHOLE_HOURS: i64 = 6;
@@ -27,6 +27,11 @@ const DONE_THREAD_STATES: [&str; 3] = ["settled", "archived", "deleted"];
 const THREAD_STATE_UNSETTLED: &str = "unsettled";
 const THREAD_OPEN_TEXT: &str = "thread open, no PR";
 const THREAD_DETAIL_PREFIX: &str = "thread ";
+const BACKEND_CLAUDE: &str = "claude";
+const BACKEND_T3: &str = "t3";
+const MODEL_ARGUMENT: &str = "--model";
+const PROVIDER_ARGUMENT: &str = "--provider";
+const DEFAULT_ACCOUNT_TEXT: &str = "default";
 pub const SHELL_PROMPT: &str = "$ ";
 
 static EXIT_PREFIX_PATTERN: LazyLock<Regex> =
@@ -121,6 +126,7 @@ pub struct Row {
 #[derive(Clone, Debug, Default)]
 pub struct Snapshot {
     pub tasks: Tasks,
+    pub account_emails: AccountEmails,
     pub rows: Vec<Row>,
     pub activity: HashMap<String, Vec<String>>,
 }
@@ -742,7 +748,11 @@ fn activity_lines(tail: &str, is_cut: bool) -> Vec<String> {
     lines.into_iter().skip(skipped).collect()
 }
 
-pub fn board_snapshot(tasks: Tasks, now: DateTime<Local>) -> Snapshot {
+pub fn board_snapshot(
+    tasks: Tasks,
+    account_emails: AccountEmails,
+    now: DateTime<Local>,
+) -> Snapshot {
     let rows = board_rows(&tasks, now);
     let activity = rows
         .iter()
@@ -756,6 +766,7 @@ pub fn board_snapshot(tasks: Tasks, now: DateTime<Local>) -> Snapshot {
         .collect();
     Snapshot {
         tasks,
+        account_emails,
         rows,
         activity,
     }
@@ -1251,6 +1262,40 @@ pub fn branch_name(task: &Task) -> Option<&str> {
         .map(|entry| entry.branch.as_str())
 }
 
+/// The value of an agent flag given as `--name value` or `--name=value`.
+fn agent_argument_value<'a>(agent_args: &'a [String], name: &str) -> Option<&'a str> {
+    agent_args.iter().enumerate().find_map(|(index, argument)| {
+        if argument == name {
+            return agent_args.get(index + 1).map(String::as_str);
+        }
+        argument
+            .strip_prefix(name)
+            .and_then(|rest| rest.strip_prefix('='))
+    })
+}
+
+fn t3_provider(task: &Task) -> &str {
+    agent_argument_value(&task.agent_args, PROVIDER_ARGUMENT).unwrap_or(BACKEND_CLAUDE)
+}
+
+fn account_text(task: &Task, account_emails: &AccountEmails) -> String {
+    let is_claude = match task.backend.as_str() {
+        BACKEND_CLAUDE => true,
+        BACKEND_T3 => t3_provider(task) == BACKEND_CLAUDE,
+        _ => false,
+    };
+    if !is_claude {
+        return String::new();
+    }
+    let Some(number) = task.account else {
+        return DEFAULT_ACCOUNT_TEXT.to_string();
+    };
+    account_emails
+        .get(&number.to_string())
+        .cloned()
+        .unwrap_or_else(|| format!("{number} (removed)"))
+}
+
 pub fn task_fields(
     row: &Row,
     snapshot: &Snapshot,
@@ -1258,11 +1303,15 @@ pub fn task_fields(
 ) -> Vec<(&'static str, String)> {
     let task = &snapshot.tasks[&row.task_id];
     let has_parent = row.task_id != row.root_id;
-    let backend = if task.agent_args.is_empty() {
-        task.backend.clone()
-    } else {
-        format!("{}  {}", task.backend, task.agent_args.join(" "))
+    let backend = match task.backend.as_str() {
+        BACKEND_T3 => format!("{BACKEND_T3} ({})", t3_provider(task)),
+        _ => task.backend.clone(),
     };
+    let model = task
+        .model
+        .as_deref()
+        .or_else(|| agent_argument_value(&task.agent_args, MODEL_ARGUMENT))
+        .unwrap_or_default();
     let worktree = task
         .worktree
         .as_deref()
@@ -1285,6 +1334,9 @@ pub fn task_fields(
         ("Worktree", display_directory(worktree)),
         ("Branch", branch_name(task).unwrap_or_default().to_string()),
         ("Backend", backend),
+        ("Model", model.to_string()),
+        ("Account", account_text(task, &snapshot.account_emails)),
+        ("Arguments", task.agent_args.join(" ")),
         ("Session", task.session_id.clone()),
         ("Due", moment_text(due_at, now)),
         ("Started", moment_text(task.started_at.as_deref(), now)),
@@ -1552,6 +1604,108 @@ mod tests {
             .collect()
     }
 
+    struct SessionCase {
+        backend: &'static str,
+        agent_args: &'static [&'static str],
+        model: Option<&'static str>,
+        account: Option<u64>,
+        expected: [(&'static str, Option<&'static str>); 3],
+    }
+
+    #[test]
+    fn session_shows_each_backends_model_and_account() {
+        let account_emails = AccountEmails::from([("1".into(), "me@example.com".into())]);
+        let cases = [
+            SessionCase {
+                backend: "claude",
+                agent_args: &[],
+                model: Some("claude-opus-5-5"),
+                account: None,
+                expected: [
+                    ("Backend", Some("claude")),
+                    ("Model", Some("claude-opus-5-5")),
+                    ("Account", Some("default")),
+                ],
+            },
+            SessionCase {
+                backend: "claude",
+                agent_args: &["--model", "opus"],
+                model: None,
+                account: Some(1),
+                expected: [
+                    ("Model", Some("opus")),
+                    ("Account", Some("me@example.com")),
+                    ("Arguments", Some("--model opus")),
+                ],
+            },
+            SessionCase {
+                backend: "claude",
+                agent_args: &[],
+                model: None,
+                account: Some(2),
+                expected: [
+                    ("Model", None),
+                    ("Account", Some("2 (removed)")),
+                    ("Arguments", None),
+                ],
+            },
+            SessionCase {
+                backend: "t3",
+                agent_args: &["--model=sonnet"],
+                model: None,
+                account: Some(1),
+                expected: [
+                    ("Backend", Some("t3 (claude)")),
+                    ("Model", Some("sonnet")),
+                    ("Account", Some("me@example.com")),
+                ],
+            },
+            SessionCase {
+                backend: "t3",
+                agent_args: &["--provider", "codex"],
+                model: Some("gpt-6-astra"),
+                account: None,
+                expected: [
+                    ("Backend", Some("t3 (codex)")),
+                    ("Model", Some("gpt-6-astra")),
+                    ("Account", None),
+                ],
+            },
+            SessionCase {
+                backend: "codex",
+                agent_args: &["--model", "gpt-6"],
+                model: Some("gpt-6-astra"),
+                account: None,
+                expected: [
+                    ("Backend", Some("codex")),
+                    ("Model", Some("gpt-6-astra")),
+                    ("Account", None),
+                ],
+            },
+        ];
+        for case in cases {
+            let mut entry = task(Status::Finished);
+            entry.backend = case.backend.into();
+            entry.agent_args = case.agent_args.iter().map(|arg| arg.to_string()).collect();
+            entry.model = case.model.map(String::from);
+            entry.account = case.account;
+            let snapshot =
+                board_snapshot(tasks(vec![("a1", entry)]), account_emails.clone(), now());
+            let fields: HashMap<_, _> = task_fields(&snapshot.rows[0], &snapshot, now())
+                .into_iter()
+                .collect();
+            for (label, value) in case.expected {
+                assert_eq!(
+                    fields.get(label).map(String::as_str),
+                    value,
+                    "{label} for {} {:?}",
+                    case.backend,
+                    case.agent_args
+                );
+            }
+        }
+    }
+
     #[test]
     fn duration_text_matches_golem() {
         assert_eq!(duration_text(30.0), "<1m");
@@ -1625,6 +1779,7 @@ mod tests {
             rows: board_rows(&all, now()),
             tasks: all,
             activity: HashMap::from([("b".into(), vec!["All 10 runs pass now".into()])]),
+            ..Snapshot::default()
         };
         let row = |id: &str| snapshot.rows.iter().find(|row| row.task_id == id).unwrap();
         let [blocked_row, running_row] = [row("a"), row("b")];
@@ -1707,6 +1862,7 @@ mod tests {
             rows: board_rows(&all, now()),
             tasks: all,
             activity: HashMap::new(),
+            ..Snapshot::default()
         };
         let actions = available_actions(&snapshot, snapshot.rows.first());
         assert_eq!(

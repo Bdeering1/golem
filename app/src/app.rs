@@ -9,11 +9,11 @@ use chrono::{DateTime, Local};
 use futures::StreamExt;
 use futures::channel::mpsc::UnboundedReceiver;
 use gpui::{
-    Animation, AnimationExt, AnyElement, BoxShadow, ClickEvent, ClipboardItem, Context, Div,
-    ElementId, FocusHandle, Font, FontWeight, HighlightStyle, Hsla, KeyDownEvent, MouseButton,
-    MouseDownEvent, MouseMoveEvent, Pixels, ScrollEvent, ScrollHandle, SharedString, Stateful,
-    StyledText, Subscription, Task, TextRun, Transformation, Window, WindowTextSystem, div,
-    linear_color_stop, linear_gradient, point, prelude::*, pulsating_between, radians, svg,
+    Animation, AnimationExt, AnyElement, AnyView, App, BoxShadow, ClickEvent, ClipboardItem,
+    Context, Div, ElementId, FocusHandle, Font, FontWeight, HighlightStyle, Hsla, KeyDownEvent,
+    MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, ScrollEvent, ScrollHandle, SharedString,
+    Stateful, StyledText, Subscription, Task, TextRun, Transformation, Window, WindowTextSystem,
+    div, linear_color_stop, linear_gradient, point, prelude::*, pulsating_between, radians, svg,
 };
 use notify::Watcher;
 use objc2::rc::Retained;
@@ -330,6 +330,28 @@ fn icon(path: &'static str, size: f32, color: Hsla) -> gpui::Svg {
         .text_color(color)
 }
 
+struct KeyTooltip {
+    key: String,
+}
+
+impl Render for KeyTooltip {
+    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let theme = Theme::for_appearance(window.appearance());
+        div()
+            .p(px(4.))
+            .rounded(px(6.))
+            .bg(theme.raised)
+            .border_1()
+            .border_color(theme.line)
+            .child(kbd(&self.key, &theme))
+    }
+}
+
+fn key_tooltip(action: Action) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+    let key = key_label(action);
+    move |_, cx| cx.new(|_| KeyTooltip { key: key.clone() }).into()
+}
+
 /// The slow fade on a busy task's icon and button, so an in-flight run doesn't look frozen.
 fn busy_pulse() -> Animation {
     let mut animation = Animation::new(BUSY_PULSE_PERIOD)
@@ -480,7 +502,8 @@ impl BoardView {
                     let items = self.palette_items();
                     items.get(palette.index).map(|item| item.command)
                 });
-                let snapshot = board::board_snapshot(tasks, Local::now());
+                let snapshot =
+                    board::board_snapshot(tasks, ledger::load_account_emails(), Local::now());
                 let previous = std::mem::replace(&mut self.snapshot, snapshot);
                 self.note_changes(&previous, cx);
                 self.keep_selection_position(selected_index);
@@ -2817,12 +2840,12 @@ impl BoardView {
                     linear_color_stop(backing, 1.),
                 )))
                 .child(div().h_full().flex().items_center().bg(backing).child(
-                    Self::quick_action_button(action, &row.root_id, false, false, theme, cx),
+                    Self::quick_action_button(action, &row.root_id, false, theme, cx),
                 ))
         });
-        let quick_action = quick_action.filter(|_| is_selected).map(|action| {
-            Self::quick_action_button(action, &row.root_id, true, self.is_typing(), theme, cx)
-        });
+        let quick_action = quick_action
+            .filter(|_| is_selected)
+            .map(|action| Self::quick_action_button(action, &row.root_id, true, theme, cx));
         div()
             .id(card_id.clone())
             .group(card_id)
@@ -2940,7 +2963,6 @@ impl BoardView {
         action: Action,
         root_id: &str,
         has_key: bool,
-        is_key_hidden: bool,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -2953,11 +2975,7 @@ impl BoardView {
             .gap(px(5.))
             .h(px(20.))
             .my(px(-2.))
-            .map(|this| match (has_key, is_key_hidden) {
-                (true, false) => this.pl(px(8.)).pr(px(3.)),
-                (true, true) => this.px(px((8. + 5. + KEYCAP_WIDTH + 3.) / 2.)),
-                (false, _) => this.px(px(8.)),
-            })
+            .px(px(8.))
             .rounded(px(5.))
             // Filled blue means the keys act here, so a hovered card's action is only tinted.
             .map(|this| match has_key {
@@ -2972,15 +2990,8 @@ impl BoardView {
                 this.select(root_id.clone(), cx);
                 this.request(action, cx);
             }))
+            .tooltip(key_tooltip(action))
             .child(action.label())
-            .when(has_key && !is_key_hidden, |this| {
-                this.child(
-                    kbd(&key_label(action), theme)
-                        .h(px(14.))
-                        .bg(gpui::rgba(FILLED_KEYCAP_BACKGROUND))
-                        .text_color(theme.on_accent),
-                )
-            })
             .into_any_element()
     }
 
@@ -3172,9 +3183,7 @@ impl BoardView {
         let chain = self.render_chain(row, theme);
         let prompt = self.render_prompt(&task, theme, cx);
         let activity = self.render_activity(row, theme, cx);
-        let session = self
-            .is_showing_fields
-            .then(|| self.render_session(row, now, theme, cx));
+        let session = Some(self.render_session(row, now, theme, cx));
         let sections = if self.is_following {
             vec![Some(activity)]
         } else if row.status == Status::Running {
@@ -3502,6 +3511,39 @@ impl BoardView {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let is_open = self.is_showing_fields;
+        let chevron = icon(theme::ICON_CHEVRON, 8., theme.text_3).when(is_open, |this| {
+            this.with_transformation(Transformation::rotate(radians(FRAC_PI_2)))
+        });
+        let heading = div()
+            .id("session-heading")
+            .self_start()
+            .flex()
+            .items_center()
+            .gap(px(5.))
+            .mx(px(-4.))
+            .px(px(4.))
+            .py(px(2.))
+            .rounded(px(5.))
+            .hover(|style| style.bg(theme.hover))
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                this.is_showing_fields = !this.is_showing_fields;
+                if this.is_showing_fields {
+                    this.detail_scroll.scroll_to_bottom();
+                }
+                cx.notify();
+            }))
+            .child(Self::section_title("Session", theme))
+            .child(chevron);
+        let section = div()
+            .flex()
+            .flex_col()
+            .gap(px(3.))
+            .mb(px(12.))
+            .child(heading);
+        if !is_open {
+            return section.into_any_element();
+        }
         let mut grid = div().flex().flex_col().gap(px(4.)).text_size(px(12.5));
         let task = &self.snapshot.tasks[&row.task_id];
         let is_gate_in_callout = task.gate_stop_reason.is_some();
@@ -3534,9 +3576,7 @@ impl BoardView {
                     }),
             );
         }
-        Self::section("Session", theme)
-            .child(grid)
-            .into_any_element()
+        section.child(grid).into_any_element()
     }
 
     fn render_activity(&mut self, row: &Row, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
@@ -3920,22 +3960,13 @@ impl BoardView {
             } else {
                 (theme.fill, theme.text)
             };
-            let has_key = is_primary;
-            let key_chip = kbd(&key_label(action), theme).when(is_primary, |this| {
-                this.bg(gpui::rgba(FILLED_KEYCAP_BACKGROUND))
-                    .text_color(theme.on_accent)
-            });
             div()
                 .id(action.label())
                 .flex()
                 .items_center()
                 .gap(px(7.))
                 .h(px(26.))
-                .map(|this| match (has_key, self.is_typing()) {
-                    (true, false) => this.pl(px(10.)).pr(px(6.)),
-                    (true, true) => this.px(px((10. + 7. + KEYCAP_WIDTH + 6.) / 2.)),
-                    (false, _) => this.px(px(10.)),
-                })
+                .px(px(10.))
                 .rounded(px(7.))
                 .bg(background)
                 .text_color(foreground)
@@ -3953,8 +3984,8 @@ impl BoardView {
                     }
                 })
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.request(action, cx)))
+                .tooltip(key_tooltip(action))
                 .child(label)
-                .when(has_key && !self.is_typing(), |this| this.child(key_chip))
         });
         div()
             .flex_1()

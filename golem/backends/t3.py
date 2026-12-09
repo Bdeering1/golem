@@ -211,6 +211,11 @@ def projection_native_session_id(projection: ledger.JsonObject) -> str | None:
     return native_id if isinstance(native_id, str) else None
 
 
+def projection_model(projection: ledger.JsonObject) -> str | None:
+    models = [turn.get("model") for turn in json_objects(projection.get("providerTurns"))]
+    return next((model for model in reversed(models) if isinstance(model, str)), None)
+
+
 @dataclass
 class ThreadWatcher:
     task_id: str
@@ -221,6 +226,7 @@ class ThreadWatcher:
     token: str
     token_issued_at: float
     native_session_id: str | None = None
+    model: str | None = None
     previous_item_ids: set[str] = field(default_factory=set)
     run_items: dict[str, ledger.JsonObject] = field(default_factory=dict)
     recorded_item_ids: set[str] = field(default_factory=set)
@@ -268,6 +274,10 @@ class ThreadWatcher:
                     self.task_id, self.session_id, "native_session_id", native_session_id
                 )
                 self.native_session_id = native_session_id
+            model = projection_model(projection)
+            if model is not None and model != self.model:
+                common.record_session_field(self.task_id, self.session_id, "model", model)
+                self.model = model
             return projection
         return None
 
