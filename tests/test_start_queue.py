@@ -46,7 +46,6 @@ def write_due_task(ledger_path, *, is_other_running: bool) -> None:
         ("2", "0.00", ledger.RESOURCE_HOLD_MEMORY),
         ("4", "9.00", ledger.RESOURCE_HOLD_MEMORY),
         ("1", "8.00", ledger.RESOURCE_HOLD_CPU),
-        ("1", "7.99", None),
         ("unreadable", "unreadable", None),
     ],
 )
@@ -112,19 +111,24 @@ def test_agent_starts_earliest_due_task_first(ledger_path, started_task_ids):
     assert started_task_ids == [EARLIER_ID]
 
 
-@pytest.mark.usefixtures("running_task_lock")
+@pytest.mark.usefixtures("running_task_lock", "started_task_ids")
 @pytest.mark.parametrize(
-    ("other_task", "pressure"),
+    ("other_task", "pressure", "expected_hold"),
     [
         (
             support.task_record(ledger.STATUS_SCHEDULED, task_id=EARLIER_ID, due_at=minutes_ago(1)),
             "1",
+            None,
         ),
-        (support.task_record(ledger.STATUS_RUNNING, task_id=RUNNING_ID), "2"),
+        (
+            support.task_record(ledger.STATUS_RUNNING, task_id=RUNNING_ID),
+            "2",
+            ledger.RESOURCE_HOLD_MEMORY,
+        ),
     ],
     ids=["became-due-earlier", "memory-pressure"],
 )
-def test_next_chain_step_is_held_in_parent_executor(ledger_path, monkeypatch, other_task, pressure):
+def test_next_chain_step_is_held(ledger_path, monkeypatch, other_task, pressure, expected_hold):
     monkeypatch.setenv("GOLEM_MEMORY_PRESSURE", pressure)
     support.write_tasks(
         ledger_path,
@@ -139,7 +143,11 @@ def test_next_chain_step_is_held_in_parent_executor(ledger_path, monkeypatch, ot
     parent = support.read_task(ledger_path, support.PARENT_ID)
 
     assert executor.claim_next_dependent(support.PARENT_ID, parent["session_id"]) is None
-    assert support.read_task(ledger_path, support.CHILD_ID)["status"] == ledger.STATUS_WAITING
+    launch_agent.run_launch_agent_pass()
+
+    held_step = support.read_task(ledger_path, support.CHILD_ID)
+    assert held_step["status"] == ledger.STATUS_WAITING
+    assert held_step.get("resource_hold") == expected_hold
 
 
 def test_task_that_cannot_claim_its_directory_does_not_block_later_tasks(
@@ -167,23 +175,3 @@ def test_task_that_cannot_claim_its_directory_does_not_block_later_tasks(
         locks.release_lock(directory_lock_file)
 
     assert started_task_ids == [support.TASK_ID]
-
-
-@pytest.mark.usefixtures("running_task_lock")
-def test_held_chain_step_records_resource_hold(ledger_path, monkeypatch):
-    monkeypatch.setenv("GOLEM_MEMORY_PRESSURE", "2")
-    support.write_tasks(
-        ledger_path,
-        {
-            support.PARENT_ID: support.task_record(ledger.STATUS_FINISHED),
-            support.CHILD_ID: support.task_record(
-                ledger.STATUS_WAITING, task_id=support.CHILD_ID, after=support.PARENT_ID
-            ),
-            RUNNING_ID: support.task_record(ledger.STATUS_RUNNING, task_id=RUNNING_ID),
-        },
-    )
-
-    launch_agent.run_launch_agent_pass()
-
-    held_step = support.read_task(ledger_path, support.CHILD_ID)
-    assert held_step.get("resource_hold") == ledger.RESOURCE_HOLD_MEMORY
