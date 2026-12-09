@@ -1,11 +1,12 @@
 import json
 import multiprocessing
 import os
+from datetime import timedelta
 from typing import Any
 
 import pytest
 
-from golem import cli, ledger
+from golem import cli, ledger, start_queue
 from golem.backends import claude
 from tests import support
 
@@ -21,6 +22,7 @@ def test_shared_worktree_blocks_contenders_and_allows_other_worktrees(
     contender_status = (
         ledger.STATUS_SCHEDULED if contender == "scheduled" else ledger.STATUS_FINISHED
     )
+    monkeypatch.setattr(start_queue, "START_INTERVAL", timedelta(0))
     support.write_tasks(
         ledger_path,
         {
