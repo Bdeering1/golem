@@ -16,15 +16,6 @@ NO_APP_ERROR = f"release {RELEASE} has no app"
 
 
 @pytest.fixture
-def applications(monkeypatch, tmp_path):
-    directory = tmp_path / "Applications"
-    directory.mkdir()
-    monkeypatch.setattr(app_install, "SYSTEM_APPLICATIONS", directory)
-    yield directory
-    directory.chmod(0o755)
-
-
-@pytest.fixture
 def release(monkeypatch, tmp_path):
     bundle = tmp_path / "release" / app_install.APP_NAME
     (bundle / BINARY).parent.mkdir(parents=True)

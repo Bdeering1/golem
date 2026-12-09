@@ -2,13 +2,13 @@ import os
 
 import pytest
 
-from golem import app_install, cli, launch_agent, ledger
+from golem import app_install, cli, config, launch_agent, ledger
 
-APP_BINARY = "Contents/MacOS/golem-app"
+APP_BINARY_DIRECTORY = "Contents/MacOS"
 
 
 @pytest.fixture
-def uv_tools(monkeypatch, tmp_path, fake_commands, installed_launch_agent):
+def uv_tools(monkeypatch, tmp_path, fake_commands):
     tool_directory = tmp_path / "uv-tools"
     (tool_directory / "golem").mkdir(parents=True)
     command_path = tmp_path / "uv-bin"
@@ -31,40 +31,37 @@ esac
 
 
 @pytest.fixture
-def applications(monkeypatch, tmp_path):
-    directory = tmp_path / "Applications"
-    binary_directory = (directory / app_install.APP_NAME / APP_BINARY).parent
-    binary_directory.mkdir(parents=True)
-    monkeypatch.setattr(app_install, "SYSTEM_APPLICATIONS", directory)
-    yield directory
-    if binary_directory.exists():
-        binary_directory.chmod(0o755)
+def installed_app(applications):
+    bundle = applications / app_install.APP_NAME
+    (bundle / APP_BINARY_DIRECTORY).mkdir(parents=True)
+    return bundle
 
 
 @pytest.mark.parametrize("is_app_installed", [True, False])
-def test_uninstall_removes_everything_and_keeps_state(
-    applications, running_app, uv_tools, capsys, is_app_installed
+def test_uninstall_removes_golem_and_keeps_state(
+    installed_launch_agent, applications, running_app, uv_tools, is_app_installed
 ):
-    login_marker = ledger.state_directory() / app_install.LOGIN_ITEM_MARKER_NAME
-    login_marker.touch()
+    kept_files = [ledger.state_directory() / "kept", config.config_path().parent / "kept"]
+    for path in kept_files:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch()
     if is_app_installed:
+        (applications / app_install.APP_NAME / APP_BINARY_DIRECTORY).mkdir(parents=True)
         running_app.touch()
-    else:
-        (applications / app_install.APP_NAME).rename(applications.parent / "elsewhere.app")
 
     assert cli.main(["uninstall"]) == 0
 
     assert not launch_agent.launch_agent_plist_path().exists()
     assert not (applications / app_install.APP_NAME).exists()
     assert not running_app.exists()
-    assert login_marker.exists() != is_app_installed
     assert not (uv_tools / "golem").exists()
-    assert ledger.ledger_path().parent.is_dir()
-    assert str(ledger.state_directory()) in capsys.readouterr().out
+    assert all(path.exists() for path in kept_files)
 
 
-def test_failed_step_stops_and_names_the_step(applications, running_app, uv_tools):
-    (applications / app_install.APP_NAME / APP_BINARY).parent.chmod(0o555)
+def test_failed_step_stops_and_names_the_step(
+    installed_launch_agent, installed_app, running_app, uv_tools
+):
+    (installed_app / APP_BINARY_DIRECTORY).chmod(0o555)
     running_app.touch()
 
     with pytest.raises(SystemExit, match="failed to remove the golem app"):

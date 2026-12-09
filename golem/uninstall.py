@@ -1,3 +1,4 @@
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -21,15 +22,18 @@ def remove_app() -> bool:
         for directory in app_install.application_directories()
         if (directory / app_install.APP_NAME).exists()
     ]
+    (ledger.state_directory() / app_install.LOGIN_ITEM_MARKER_NAME).unlink(missing_ok=True)
     if not apps:
         return False
     for app in apps:
-        if not app_install.is_removable(app):
+        if not app_install.is_removable(app) or not os.access(app.parent, os.W_OK):
             raise SystemExit(f"golem: can't delete {app}; delete it with sudo and try again")
     app_install.quit_app()
     for app in apps:
-        shutil.rmtree(app)
-    (ledger.state_directory() / app_install.LOGIN_ITEM_MARKER_NAME).unlink(missing_ok=True)
+        if app.is_symlink():
+            app.unlink()
+        else:
+            shutil.rmtree(app)
     return True
 
 
