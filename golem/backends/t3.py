@@ -225,6 +225,7 @@ class ThreadWatcher:
     run_items: dict[str, ledger.JsonObject] = field(default_factory=dict)
     recorded_item_ids: set[str] = field(default_factory=set)
     run_id: str | None = None
+    is_title_request_pending: bool = False
 
     def current_token(self) -> str:
         now = time.monotonic()
@@ -248,6 +249,7 @@ class ThreadWatcher:
     def poll(self) -> ledger.JsonObject | None:
         with suppress(*t3_code.T3_CODE_ERRORS):
             projection = self.projection()
+            self.request_generated_title(projection)
             for item in json_objects(projection.get("turnItems")):
                 item_id = cast("str", item["id"])
                 if item_id in self.previous_item_ids:
@@ -275,6 +277,15 @@ class ThreadWatcher:
         except t3_code.T3_CODE_ERRORS:
             return True
 
+    def request_generated_title(self, projection: ledger.JsonObject) -> None:
+        # T3 Code titles from the thread's messages and produces nothing while it has none.
+        if not self.is_title_request_pending or not any(
+            item.get("type") == "user_message" for item in json_objects(projection.get("turnItems"))
+        ):
+            return
+        self.is_title_request_pending = False
+        self.update_thread_metadata({"regenerateTitle": True})
+
     def is_task_running(self) -> bool:
         return ledger.is_session_running(ledger.load_tasks(), self.task_id, self.session_id)
 
@@ -299,6 +310,9 @@ class ThreadWatcher:
             "resetAt": self.last_failure().get("resetAt"),
             "autoResume": False,
         }
+        self.update_thread_metadata({"limitRecovery": limit_recovery})
+
+    def update_thread_metadata(self, fields: ledger.JsonObject) -> None:
         with suppress(*t3_code.T3_CODE_ERRORS):
             t3_code.dispatch_command(
                 self.origin,
@@ -307,7 +321,7 @@ class ThreadWatcher:
                     "type": "thread.metadata.update",
                     "commandId": str(uuid.uuid4()),
                     "threadId": self.thread_id,
-                    "limitRecovery": limit_recovery,
+                    **fields,
                 },
             )
 
@@ -319,6 +333,8 @@ def task_thread_watcher(
     origin: str,
     token: str,
     record_progress: Callable[[str], None],
+    *,
+    is_title_request_pending: bool = False,
 ) -> ThreadWatcher:
     return ThreadWatcher(
         task_id,
@@ -329,6 +345,7 @@ def task_thread_watcher(
         native_session_id=task.get("native_session_id"),
         token=token,
         token_issued_at=time.monotonic(),
+        is_title_request_pending=is_title_request_pending,
     )
 
 
@@ -618,6 +635,7 @@ def run(
 ) -> common.RunOutcome:
     session_id = task["session_id"]
     thread_id = conversation_id(task)
+    is_new_thread = False
     with progress_log.progress_writer(session_id) as record_progress:
         if error := task_directories.prepare_worktree(task_id, task):
             return failed_outcome(error)
@@ -633,11 +651,20 @@ def run(
                 t3_code.upsert_claude_instance(origin, token, instance)
             if not common.is_usage_limit_resume(task) and not t3_code.is_thread_present(thread_id):
                 create_thread(task_id, task, thread_id, origin, token, instance)
+                is_new_thread = True
         except t3_code.T3_CODE_ERRORS as error:
             return failed_outcome(
                 f"golem: T3 Code {t3_code.version()} could not run thread {thread_id}: {error}"
             )
-        watcher = task_thread_watcher(task_id, task, thread_id, origin, token, record_progress)
+        watcher = task_thread_watcher(
+            task_id,
+            task,
+            thread_id,
+            origin,
+            token,
+            record_progress,
+            is_title_request_pending=is_new_thread,
+        )
         watcher.skip_previous_items()
         returncode, stdout, stderr = send_message(task, thread_id, watcher, lock_file_descriptors)
         if returncode not in {0, EXIT_WAITING_FOR_ANSWER} and not t3_code.is_running():
