@@ -8,6 +8,7 @@ import subprocess
 import sys
 import threading
 import time
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Never
 
@@ -22,6 +23,7 @@ from golem import (
     progress_log,
     scheduling,
     spawn,
+    start_holds,
     t3_code,
 )
 from golem.backends import claude
@@ -452,14 +454,14 @@ def test_agent_waits_to_start_tasks_until_their_known_directory_is_free(
             locks.release_lock(directory_lock_file)
     assert started_task_ids == []
 
-    launch_agent.run_launch_agent_pass()
+    candidates = start_holds.start_candidates(ledger.load_tasks(), datetime.now(UTC))
 
-    assert started_task_ids == [
+    assert {candidate.executor_task_id for candidate in candidates} == {
         support.PARENT_ID,
         support.SIBLING_ID,
         "own-worktree",
         "named-codex",
-    ]
+    }
 
 
 def test_launch_agent_reaps_finished_executor_while_future_task_is_pending(

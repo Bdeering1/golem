@@ -17,6 +17,7 @@ from golem import (
     progress_log,
     review,
     scheduling,
+    start_holds,
     task_setup,
     thread_settling,
 )
@@ -128,6 +129,8 @@ def claim_task(
         and datetime.fromisoformat(due_at) > datetime.now(UTC)
     ):
         return None
+    if start_holds.is_start_held(tasks, task_id, datetime.now(UTC)):
+        return None
     run_lock_file = locks.acquire_run_lock(session_id)
     if run_lock_file is None:
         return None
@@ -173,6 +176,8 @@ def claim_task(
     progress_log.progress_path(session_id).parent.mkdir(parents=True, exist_ok=True)
     progress_log.progress_path(session_id).touch()
     task["status"] = ledger.STATUS_RUNNING
+    task.pop("resource_hold", None)
+    start_holds.record_start()
     if not common.is_usage_limit_resume(task):
         task["started_at"] = datetime.now(UTC).isoformat()
     return task.copy(), run_lock_file, directory_lock_file

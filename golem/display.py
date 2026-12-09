@@ -33,6 +33,10 @@ STATUS_COLUMNS = {
     ledger.STATUS_SCHEDULED: COLUMN_QUEUED,
     ledger.STATUS_WAITING: COLUMN_QUEUED,
 }
+RESOURCE_HOLD_TEXTS = {
+    ledger.RESOURCE_HOLD_MEMORY: "waiting for memory",
+    ledger.RESOURCE_HOLD_CPU: "waiting for CPU",
+}
 DONE_THREAD_STATES = {
     ledger.THREAD_STATE_SETTLED,
     ledger.THREAD_STATE_ARCHIVED,
@@ -120,6 +124,9 @@ def first_line(text: str) -> str:
 
 
 def list_reason(task: ledger.Task) -> str:
+    resource_hold = task.get("resource_hold")
+    if resource_hold is not None:
+        return RESOURCE_HOLD_TEXTS[resource_hold]
     reason = task.get("gate_stop_reason") or task.get("setup_failure_reason")
     if reason is not None:
         return first_line(reason)

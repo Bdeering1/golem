@@ -91,6 +91,7 @@ pub struct Task {
     pub repository_branches: Vec<RepositoryBranch>,
     pub pull_requests: Vec<PullRequest>,
     pub command_process_group: Option<i64>,
+    pub resource_hold: Option<String>,
 }
 
 impl Task {
