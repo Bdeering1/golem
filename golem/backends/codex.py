@@ -148,6 +148,7 @@ def codex_command(task: ledger.Task) -> tuple[list[str], str]:
 @dataclass
 class CodexEventState:
     thread_id: str | None = None
+    model: str | None = None
     last_agent_message: str | None = None
     failed_message: str | None = None
     last_error_message: str | None = None
@@ -194,10 +195,13 @@ def rollout_model(rollout_paths: list[Path]) -> str | None:
     return latest_model
 
 
-def record_rollout_model(task_id: str, task: ledger.Task, thread_id: str) -> None:
+def record_rollout_model(
+    task_id: str, task: ledger.Task, thread_id: str, state: CodexEventState
+) -> None:
     model = rollout_model(session_transcript_paths(task, thread_id))
-    if model is not None:
+    if model is not None and model != state.model:
         common.record_session_field(task_id, task["session_id"], "model", model)
+        state.model = model
 
 
 def update_codex_event_state(
@@ -219,7 +223,7 @@ def update_codex_event_state(
                 start_thread_naming(thread_id)
         return
     if event_type in {"turn.started", "turn.completed"} and state.thread_id is not None:
-        record_rollout_model(task_id, task, state.thread_id)
+        record_rollout_model(task_id, task, state.thread_id, state)
         return
     if event_type == "item.completed":
         item = event.get("item")
@@ -248,7 +252,7 @@ def read_codex_events(
     record_progress: Callable[[str], None],
     start_thread_naming: Callable[[str], None] | None,
 ) -> CodexEventState:
-    state = CodexEventState(thread_id=conversation_id(task))
+    state = CodexEventState(thread_id=conversation_id(task), model=task.get("model"))
     output = cast("io.TextIOWrapper", process.stdout)
     try:
         for line in output:

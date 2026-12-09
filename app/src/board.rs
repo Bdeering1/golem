@@ -1655,7 +1655,7 @@ mod tests {
             },
             SessionCase {
                 backend: "t3",
-                agent_args: &["--model=sonnet"],
+                agent_args: &["--model", "opus", "--model=sonnet"],
                 model: None,
                 account: Some(1),
                 expected: [
