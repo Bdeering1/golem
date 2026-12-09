@@ -62,6 +62,13 @@ def test_agent_holds_due_task_while_another_runs_under_load(
     assert started_task_ids == ([] if expected_hold else [support.TASK_ID])
     assert support.read_task(ledger_path).get("resource_hold") == expected_hold
 
+    monkeypatch.setenv("GOLEM_MEMORY_PRESSURE", "1")
+    monkeypatch.setenv("GOLEM_LOAD_AVERAGE", "0.00")
+    start_queue.record_start()
+    launch_agent.run_launch_agent_pass()
+
+    assert "resource_hold" not in support.read_task(ledger_path)
+
 
 def test_agent_starts_due_task_under_load_when_nothing_runs(
     ledger_path, started_task_ids, monkeypatch

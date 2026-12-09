@@ -76,8 +76,8 @@ def start_hold(tasks: ledger.Tasks, now: datetime) -> StartHold | None:
 
 
 def is_claim_directory_busy(tasks: ledger.Tasks, task: ledger.Task) -> bool:
-    worktree, _ = task_directories.resolved_worktree(tasks, task)
-    return locks.is_directory_busy(ledger.directory_to_lock(task, worktree))
+    _, _, lock_directory = task_directories.claim_directories(tasks, task)
+    return locks.is_directory_busy(lock_directory)
 
 
 def due_time(tasks: ledger.Tasks, task: ledger.Task, now: datetime) -> datetime:

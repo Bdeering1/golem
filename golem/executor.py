@@ -135,7 +135,7 @@ def claim_task(
     if run_lock_file is None:
         return None
     recorded = task_directories.recorded_worktree(tasks, task)
-    worktree, is_worktree_pending = task_directories.resolved_worktree(tasks, task)
+    worktree, is_worktree_pending, lock_directory = task_directories.claim_directories(tasks, task)
     if missing_worktree := task_directories.worktree_missing_message(
         worktree, worktrees, is_worktree_pending=is_worktree_pending
     ):
@@ -147,9 +147,7 @@ def claim_task(
         failed_claims.append((task_id, task.copy()))
         locks.release_run_lock(run_lock_file, session_id)
         return None
-    directory_lock_file = locks.acquire_lock(
-        locks.directory_lock_path(ledger.directory_to_lock(task, worktree))
-    )
+    directory_lock_file = locks.acquire_lock(locks.directory_lock_path(lock_directory))
     if directory_lock_file is None:
         locks.release_run_lock(run_lock_file, session_id)
         return None
