@@ -30,6 +30,11 @@ xcodebuild -downloadComponent MetalToolchain  # only needed on Xcode 26
 cp -R app/target/release/Golem.app /Applications
 ```
 
+**Uninstall:**
+```bash
+golem uninstall  # keeps your config, task history and worktrees
+```
+
 ## Usage
 
 golem calls each queued session a task. Tasks run unattended, so golem turns off permission prompts unless you pass your own permission flag.

@@ -17,6 +17,7 @@ APP_NAME = "Golem.app"
 ARCHIVE_NAME = f"{APP_NAME}.tar.gz"
 CHECKSUM_NAME = f"{ARCHIVE_NAME}.sha256"
 APP_PROCESS_NAME = "golem-app"
+LOGIN_ITEM_MARKER_NAME = "app-login-item"
 SYSTEM_APPLICATIONS = Path("/Applications")
 QUIT_TIMEOUT_SECONDS = 10
 QUIT_POLL_SECONDS = 0.1
@@ -61,10 +62,18 @@ def quit_app() -> None:
         time.sleep(QUIT_POLL_SECONDS)
 
 
+def application_directories() -> tuple[Path, Path]:
+    return (SYSTEM_APPLICATIONS, Path.home() / "Applications")
+
+
+def is_removable(app: Path) -> bool:
+    return all(os.access(directory, os.W_OK) for directory, _, _ in os.walk(app))
+
+
 def install_directory() -> Path:
     if os.access(SYSTEM_APPLICATIONS, os.W_OK):
         return SYSTEM_APPLICATIONS
-    directory = Path.home() / "Applications"
+    directory = application_directories()[1]
     directory.mkdir(parents=True, exist_ok=True)
     return directory
 
@@ -82,7 +91,7 @@ def install_app() -> int:
         with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as tar:
             tar.extractall(extract_directory, filter="data")
         app = install_directory() / APP_NAME
-        if any(not os.access(directory, os.W_OK) for directory, _, _ in os.walk(app)):
+        if not is_removable(app):
             raise SystemExit(f"golem: can't replace {app}; delete it with sudo and try again")
         quit_app()
         if app.exists():

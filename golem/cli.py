@@ -28,6 +28,7 @@ from golem import (
     review,
     scheduling,
     task_lookup,
+    uninstall,
     usage_windows,
 )
 from golem.backends import claude_hooks, common, registry
@@ -608,6 +609,19 @@ def add_agent_command(add_parser: Callable[..., argparse.ArgumentParser]) -> Non
     )
 
 
+def add_uninstall_command(add_parser: Callable[..., argparse.ArgumentParser]) -> None:
+    set_command_handler(
+        add_parser(
+            "uninstall",
+            description=(
+                "Remove the launch agent, the golem app and golem. Keeps golem's config, state "
+                "and worktrees."
+            ),
+        ),
+        lambda _: uninstall.uninstall(),
+    )
+
+
 def add_launch_agent_command(add_parser: Callable[..., argparse.ArgumentParser]) -> None:
     set_command_handler(add_parser("_agent"), lambda _: launch_agent.run_launch_agent())
 
@@ -644,6 +658,7 @@ COMMAND_REGISTRARS = (
     add_account_commands,
     add_app_commands,
     add_agent_command,
+    add_uninstall_command,
     add_launch_agent_command,
     add_execute_command,
     add_hook_command,
