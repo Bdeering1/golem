@@ -2958,11 +2958,11 @@ impl BoardView {
     }
 
     /// A card's primary action in the collapsed panel, so it runs without opening details.
-    /// Only the selected card's button shows its key, since keys act on the selection.
+    /// Only the selected card's button offers its key, since keys act on the selection.
     fn quick_action_button(
         action: Action,
         root_id: &str,
-        has_key: bool,
+        is_selected: bool,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -2978,7 +2978,7 @@ impl BoardView {
             .px(px(8.))
             .rounded(px(5.))
             // Filled blue means the keys act here, so a hovered card's action is only tinted.
-            .map(|this| match has_key {
+            .map(|this| match is_selected {
                 true => this.bg(theme.accent_fill).text_color(theme.on_accent),
                 false => this.bg(theme.accent_soft).text_color(theme.accent),
             })
@@ -2990,7 +2990,7 @@ impl BoardView {
                 this.select(root_id.clone(), cx);
                 this.request(action, cx);
             }))
-            .tooltip(key_tooltip(action))
+            .when(is_selected, |this| this.tooltip(key_tooltip(action)))
             .child(action.label())
             .into_any_element()
     }
@@ -3183,11 +3183,11 @@ impl BoardView {
         let chain = self.render_chain(row, theme);
         let prompt = self.render_prompt(&task, theme, cx);
         let activity = self.render_activity(row, theme, cx);
-        let session = Some(self.render_session(row, now, theme, cx));
+        let session = self.render_session(row, now, theme, cx);
         let sections = if self.is_following {
             vec![Some(activity)]
         } else if row.status == Status::Running {
-            vec![Some(activity), prompt, chain, session]
+            vec![Some(activity), prompt, chain, Some(session)]
         } else {
             vec![
                 result,
@@ -3195,7 +3195,7 @@ impl BoardView {
                 prompt,
                 chain,
                 Some(activity),
-                session,
+                Some(session),
             ]
         };
         body.extend(sections.into_iter().flatten());
@@ -3527,10 +3527,7 @@ impl BoardView {
             .rounded(px(5.))
             .hover(|style| style.bg(theme.hover))
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                this.is_showing_fields = !this.is_showing_fields;
-                if this.is_showing_fields {
-                    this.detail_scroll.scroll_to_bottom();
-                }
+                this.toggle_session(cx);
                 cx.notify();
             }))
             .child(Self::section_title("Session", theme))
