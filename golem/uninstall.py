@@ -17,16 +17,16 @@ def remove_launch_agent() -> bool:
 
 
 def remove_app() -> bool:
-    apps = [
-        directory / app_install.APP_NAME
-        for directory in app_install.application_directories()
-        if (directory / app_install.APP_NAME).exists()
+    candidates = [
+        directory / app_install.APP_NAME for directory in app_install.application_directories()
     ]
+    apps = [app for app in candidates if app.exists() or app.is_symlink()]
     (ledger.state_directory() / app_install.LOGIN_ITEM_MARKER_NAME).unlink(missing_ok=True)
     if not apps:
         return False
     for app in apps:
-        if not app_install.is_removable(app) or not os.access(app.parent, os.W_OK):
+        is_bundle_removable = app.is_symlink() or app_install.is_removable(app)
+        if not is_bundle_removable or not os.access(app.parent, os.W_OK):
             raise SystemExit(f"golem: can't delete {app}; delete it with sudo and try again")
     app_install.quit_app()
     for app in apps:
@@ -61,13 +61,16 @@ def kept_files_message() -> str:
         )
         if Path(path).is_dir()
     )
-    lines = [
-        f"golem: kept the config directory {config.config_path().parent}",
-        (
-            f"golem: kept the state directory {ledger.state_directory()}, with task history "
-            "and Claude account logins"
-        ),
-    ]
+    config_directory = config.config_path().parent
+    lines = (
+        [f"golem: kept the config directory {config_directory}"]
+        if config_directory.is_dir()
+        else []
+    )
+    lines.append(
+        f"golem: kept the state directory {ledger.state_directory()}, with task history "
+        "and Claude account logins"
+    )
     if worktree_paths:
         lines.append("golem: kept the worktrees golem created:")
         lines.extend(f"  {path}" for path in worktree_paths)
@@ -80,7 +83,7 @@ def uninstall() -> int:
     for name, remove in (
         ("the launch agent", remove_launch_agent),
         ("the golem app", remove_app),
-        ("golem", remove_uv_tool),
+        ("golem's uv tool install", remove_uv_tool),
     ):
         try:
             is_removed = remove()

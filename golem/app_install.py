@@ -73,7 +73,7 @@ def is_removable(app: Path) -> bool:
 def install_directory() -> Path:
     if os.access(SYSTEM_APPLICATIONS, os.W_OK):
         return SYSTEM_APPLICATIONS
-    directory = application_directories()[1]
+    directory = Path.home() / "Applications"
     directory.mkdir(parents=True, exist_ok=True)
     return directory
 

@@ -30,28 +30,32 @@ esac
     return tool_directory
 
 
-@pytest.fixture
-def installed_app(applications):
-    bundle = applications / app_install.APP_NAME
+def create_app_bundle(bundle):
     (bundle / APP_BINARY_DIRECTORY).mkdir(parents=True)
     return bundle
 
 
-@pytest.mark.parametrize("is_app_installed", [True, False])
+@pytest.mark.parametrize("app_install_kind", ["bundle", "symlink", None])
 def test_uninstall_removes_golem_and_keeps_state(
-    installed_launch_agent, applications, running_app, uv_tools, is_app_installed
+    installed_launch_agent, applications, running_app, uv_tools, tmp_path, app_install_kind
 ):
     kept_files = [ledger.state_directory() / "kept", config.config_path().parent / "kept"]
     for path in kept_files:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.touch()
-    if is_app_installed:
-        (applications / app_install.APP_NAME / APP_BINARY_DIRECTORY).mkdir(parents=True)
+    if app_install_kind == "bundle":
+        create_app_bundle(applications / app_install.APP_NAME)
+    if app_install_kind == "symlink":
+        (applications / app_install.APP_NAME).symlink_to(
+            create_app_bundle(tmp_path / "build" / app_install.APP_NAME)
+        )
+    if app_install_kind is not None:
         running_app.touch()
 
     assert cli.main(["uninstall"]) == 0
 
     assert not launch_agent.launch_agent_plist_path().exists()
+    assert not (applications / app_install.APP_NAME).is_symlink()
     assert not (applications / app_install.APP_NAME).exists()
     assert not running_app.exists()
     assert not (uv_tools / "golem").exists()
@@ -59,9 +63,9 @@ def test_uninstall_removes_golem_and_keeps_state(
 
 
 def test_failed_step_stops_and_names_the_step(
-    installed_launch_agent, installed_app, running_app, uv_tools
+    installed_launch_agent, applications, running_app, uv_tools
 ):
-    (installed_app / APP_BINARY_DIRECTORY).chmod(0o555)
+    (create_app_bundle(applications / app_install.APP_NAME) / APP_BINARY_DIRECTORY).chmod(0o555)
     running_app.touch()
 
     with pytest.raises(SystemExit, match="failed to remove the golem app"):
