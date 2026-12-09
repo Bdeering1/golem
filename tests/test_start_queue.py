@@ -163,7 +163,7 @@ def test_task_that_cannot_claim_its_directory_does_not_block_later_tasks(
 
 
 @pytest.mark.usefixtures("running_task_lock")
-def test_held_chain_step_shows_resource_hold(ledger_path, capsys, monkeypatch):
+def test_held_chain_step_records_resource_hold(ledger_path, monkeypatch):
     monkeypatch.setenv("GOLEM_MEMORY_PRESSURE", "2")
     support.write_tasks(
         ledger_path,
@@ -178,4 +178,5 @@ def test_held_chain_step_shows_resource_hold(ledger_path, capsys, monkeypatch):
 
     launch_agent.run_launch_agent_pass()
 
-    assert "waiting for memory" in support.list_output(capsys)
+    held_step = support.read_task(ledger_path, support.CHILD_ID)
+    assert held_step.get("resource_hold") == ledger.RESOURCE_HOLD_MEMORY
