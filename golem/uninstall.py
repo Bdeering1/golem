@@ -87,25 +87,30 @@ def unfinished_task_lines() -> list[str]:
     ]
 
 
-def is_abandoning_confirmed(task_lines: list[str]) -> bool:
-    print("golem: these tasks haven't finished, and removing golem stops them:")
+def refused_exit_status(task_lines: list[str]) -> int | None:
+    print("golem: these tasks haven't finished and won't run without golem:")
     print("\n".join(task_lines))
     if not board.is_terminal():
         print("golem: use --yes to uninstall anyway", file=sys.stderr)
-        return False
+        return 1
     try:
         answer = input("Uninstall anyway? [y/N] ")
-    except EOFError, KeyboardInterrupt:
+    except KeyboardInterrupt:
         print()
-        return False
-    return answer.strip().lower() in CONFIRMING_ANSWERS
+        return board.INTERRUPTED_EXIT_STATUS
+    except EOFError:
+        answer = ""
+    if answer.strip().lower() in CONFIRMING_ANSWERS:
+        return None
+    print(picker.CANCELLED_MESSAGE, file=sys.stderr)
+    return 1
 
 
 def uninstall(*, is_confirmed: bool) -> int:
     task_lines = unfinished_task_lines()
-    if task_lines and not is_confirmed and not is_abandoning_confirmed(task_lines):
-        print(picker.CANCELLED_MESSAGE, file=sys.stderr)
-        return 1
+    exit_status = refused_exit_status(task_lines) if task_lines and not is_confirmed else None
+    if exit_status is not None:
+        return exit_status
     # Built before removing golem, which can delete the modules this process would import.
     message = kept_files_message()
     for name, remove in (

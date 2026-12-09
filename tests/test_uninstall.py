@@ -77,8 +77,13 @@ def test_failed_step_stops_and_names_the_step(
 
 
 @pytest.mark.parametrize(
-    ("is_terminal", "answer", "is_uninstalled"),
-    [(True, "y", True), (True, "", False), (False, "y", False)],
+    ("arguments", "is_terminal", "answer", "is_uninstalled"),
+    [
+        (["uninstall"], True, "y", True),
+        (["uninstall"], True, "", False),
+        (["uninstall"], False, "y", False),
+        (["uninstall", "--yes"], False, "", True),
+    ],
 )
 def test_uninstall_asks_before_stopping_unfinished_tasks(
     monkeypatch,
@@ -86,6 +91,7 @@ def test_uninstall_asks_before_stopping_unfinished_tasks(
     installed_launch_agent,
     applications,
     uv_tools,
+    arguments,
     is_terminal,
     answer,
     is_uninstalled,
@@ -94,7 +100,7 @@ def test_uninstall_asks_before_stopping_unfinished_tasks(
     monkeypatch.setattr(board, "is_terminal", lambda: is_terminal)
     monkeypatch.setattr("builtins.input", lambda _: answer)
 
-    assert cli.main(["uninstall"]) == (0 if is_uninstalled else 1)
+    assert cli.main(arguments) == (0 if is_uninstalled else 1)
 
     assert launch_agent.launch_agent_plist_path().exists() != is_uninstalled
     assert (uv_tools / "golem").exists() != is_uninstalled
