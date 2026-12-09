@@ -1,12 +1,14 @@
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
-from golem import app_install, config, launch_agent, ledger
+from golem import app_install, board, config, display, launch_agent, ledger, picker
 from golem.worktrees import worktree_cleanup
 
 UV_TOOL_NAME = "golem"
+CONFIRMING_ANSWERS = {"y", "yes"}
 
 
 def remove_launch_agent() -> bool:
@@ -77,7 +79,33 @@ def kept_files_message() -> str:
     return "\n".join(lines)
 
 
-def uninstall() -> int:
+def unfinished_task_lines() -> list[str]:
+    return [
+        f"  {task_id} ({task['status']}): {display.first_line(task['prompt'])}"
+        for task_id, task in ledger.load_tasks().items()
+        if task["status"] in ledger.UNFINISHED_STATUSES
+    ]
+
+
+def is_abandoning_confirmed(task_lines: list[str]) -> bool:
+    print("golem: these tasks haven't finished, and removing golem stops them:")
+    print("\n".join(task_lines))
+    if not board.is_terminal():
+        print("golem: use --yes to uninstall anyway", file=sys.stderr)
+        return False
+    try:
+        answer = input("Uninstall anyway? [y/N] ")
+    except EOFError, KeyboardInterrupt:
+        print()
+        return False
+    return answer.strip().lower() in CONFIRMING_ANSWERS
+
+
+def uninstall(*, is_confirmed: bool) -> int:
+    task_lines = unfinished_task_lines()
+    if task_lines and not is_confirmed and not is_abandoning_confirmed(task_lines):
+        print(picker.CANCELLED_MESSAGE, file=sys.stderr)
+        return 1
     # Built before removing golem, which can delete the modules this process would import.
     message = kept_files_message()
     for name, remove in (

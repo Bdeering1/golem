@@ -610,15 +610,19 @@ def add_agent_command(add_parser: Callable[..., argparse.ArgumentParser]) -> Non
 
 
 def add_uninstall_command(add_parser: Callable[..., argparse.ArgumentParser]) -> None:
-    set_command_handler(
-        add_parser(
-            "uninstall",
-            description=(
-                "Remove the launch agent, the golem app and golem. Keeps golem's config, state "
-                "and worktrees."
-            ),
+    uninstall_command = add_parser(
+        "uninstall",
+        description=(
+            "Remove the launch agent, the golem app and golem. Keeps golem's config, state and "
+            "worktrees. Asks first if tasks haven't finished."
         ),
-        lambda _: uninstall.uninstall(),
+    )
+    uninstall_command.add_argument(
+        "--yes", action="store_true", help="uninstall without asking about unfinished tasks"
+    )
+    set_command_handler(
+        uninstall_command,
+        lambda arguments: uninstall.uninstall(is_confirmed=arguments.yes),
     )
 
 

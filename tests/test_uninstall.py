@@ -2,7 +2,8 @@ import os
 
 import pytest
 
-from golem import app_install, cli, config, launch_agent, ledger
+from golem import app_install, board, cli, config, launch_agent, ledger
+from tests import support
 
 APP_BINARY_DIRECTORY = "Contents/MacOS"
 
@@ -73,3 +74,27 @@ def test_failed_step_stops_and_names_the_step(
 
     assert running_app.exists()
     assert (uv_tools / "golem").exists()
+
+
+@pytest.mark.parametrize(
+    ("is_terminal", "answer", "is_uninstalled"),
+    [(True, "y", True), (True, "", False), (False, "y", False)],
+)
+def test_uninstall_asks_before_stopping_unfinished_tasks(
+    monkeypatch,
+    ledger_path,
+    installed_launch_agent,
+    applications,
+    uv_tools,
+    is_terminal,
+    answer,
+    is_uninstalled,
+):
+    support.write_task(ledger_path, ledger.STATUS_RUNNING)
+    monkeypatch.setattr(board, "is_terminal", lambda: is_terminal)
+    monkeypatch.setattr("builtins.input", lambda _: answer)
+
+    assert cli.main(["uninstall"]) == (0 if is_uninstalled else 1)
+
+    assert launch_agent.launch_agent_plist_path().exists() != is_uninstalled
+    assert (uv_tools / "golem").exists() != is_uninstalled
