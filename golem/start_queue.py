@@ -1,3 +1,4 @@
+import os
 import subprocess
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Literal, NamedTuple
@@ -28,6 +29,7 @@ def sysctl_value(name: str) -> str | None:
             capture_output=True,
             text=True,
             check=False,
+            env={**os.environ, "LC_ALL": "C"},
             timeout=SYSCTL_TIMEOUT_SECONDS,
         )
     except OSError, subprocess.TimeoutExpired:
