@@ -818,8 +818,12 @@ def test_cancelled_task_stops_waiting_for_subagents(
     assert task["status"] == ledger.STATUS_CANCELLED
 
 
+@pytest.mark.parametrize(
+    "is_quitting_during_send",
+    [pytest.param(True, id="during-send"), pytest.param(False, id="after-send")],
+)
 def test_t3_code_quitting_during_run_keeps_task_running_until_resumed(
-    t3_server, follow_ups, ledger_path, monkeypatch
+    t3_server, follow_ups, ledger_path, monkeypatch, is_quitting_during_send
 ):
     follow_ups[:] = [projection(RUNNING_SUBAGENT, runs=[FIRST_RUN_ENDED], sessions=[READY_SESSION])]
     is_quitting = [True]
@@ -828,7 +832,12 @@ def test_t3_code_quitting_during_run_keeps_task_running_until_resumed(
         if is_quitting[0]:
             t3_server.runtime_path.unlink(missing_ok=True)
 
-    act_after_each_poll(monkeypatch, quit_t3_code)
+    if is_quitting_during_send:
+        (t3_server.home / "send-quits").touch()
+        write_send_result(t3_server, 1, error="connection closed")
+        follow_ups.insert(0, t3_code.T3CodeError("connection refused"))
+    else:
+        act_after_each_poll(monkeypatch, quit_t3_code)
 
     task = run_t3_task(ledger_path)
 
