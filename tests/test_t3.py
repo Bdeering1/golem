@@ -310,6 +310,23 @@ def write_waiting_task(ledger_path):
     )
 
 
+def write_orphaned_running_task(ledger_path):
+    support.write_task(
+        ledger_path,
+        ledger.STATUS_RUNNING,
+        backend=ledger.BACKEND_T3,
+        t3_code_thread_id=f"golem:t3:{support.TASK_ID}-session",
+    )
+
+
+def record_started_executors(monkeypatch):
+    started_task_ids = []
+    monkeypatch.setattr(
+        spawn, "start_task_executor", lambda task_id, _task, **_: started_task_ids.append(task_id)
+    )
+    return started_task_ids
+
+
 def test_question_answered_before_run_completes_finishes_task_and_starts_follow_ups(
     t3_server, follow_ups, ledger_path, fake_commands, monkeypatch
 ):
@@ -383,6 +400,66 @@ def test_launch_agent_resumes_lost_watch_on_waiting_task(
     assert task["status"] == ledger.STATUS_FINISHED
     assert task["result"] == ANSWERED_REPLY
     assert progress_path.read_text(encoding="utf-8") == f"{QUESTION}\n{ANSWERED_REPLY}\n"
+
+
+def test_launch_agent_resumes_running_task_after_reboot_once_t3_code_runs(
+    server, installed_launch_agent, ledger_path, monkeypatch
+):
+    write_orphaned_running_task(ledger_path)
+    server.runtime_path.unlink()
+    started_task_ids = record_started_executors(monkeypatch)
+
+    launch_agent.run_launch_agent_pass()
+
+    assert started_task_ids == []
+    assert support.read_task(ledger_path)["status"] == ledger.STATUS_RUNNING
+    assert not launch_agent.has_pending_tasks(support.read_tasks(ledger_path))
+
+    server.mark_running()
+    server.projections[:] = [
+        projection(MESSAGE_ITEM, runs=[FIRST_RUN_ENDED], sessions=[READY_SESSION])
+    ]
+    launch_agent.run_launch_agent_pass()
+
+    assert started_task_ids == [support.TASK_ID]
+    task = execute(ledger_path)
+    assert task["status"] == ledger.STATUS_FINISHED
+    assert task["result"] == T3_REPLY
+
+
+def test_sibling_of_dependent_waiting_for_t3_code_does_not_keep_launch_agent_running(server):
+    server.runtime_path.unlink()
+    tasks: ledger.Tasks = {
+        support.PARENT_ID: support.task_record(ledger.STATUS_FINISHED, task_id=support.PARENT_ID),
+        support.CHILD_ID: support.task_record(
+            ledger.STATUS_RUNNING,
+            task_id=support.CHILD_ID,
+            after=support.PARENT_ID,
+            backend=ledger.BACKEND_T3,
+            t3_code_thread_id="thread",
+        ),
+        support.SIBLING_ID: support.task_record(
+            ledger.STATUS_WAITING, task_id=support.SIBLING_ID, after=support.PARENT_ID
+        ),
+    }
+
+    assert not launch_agent.has_pending_tasks(tasks)
+
+
+def test_resumed_task_fails_when_its_thread_no_longer_exists(
+    server, installed_launch_agent, ledger_path, monkeypatch
+):
+    write_orphaned_running_task(ledger_path)
+
+    def missing_thread_projection(_origin, _token, _thread_id) -> ledger.JsonObject:
+        raise t3_code.T3CodeError("thread not found")
+
+    monkeypatch.setattr(t3_code, "thread_projection", missing_thread_projection)
+
+    task = execute(ledger_path)
+
+    assert task["status"] == ledger.STATUS_FAILED
+    assert task["result"] == t3.THREAD_MISSING_REASON
 
 
 def test_continue_refuses_task_waiting_for_answer(ledger_path):
@@ -731,19 +808,16 @@ def act_after_each_poll(monkeypatch, action):
 
 
 @pytest.mark.parametrize(
-    ("sessions", "is_t3_quitting"),
+    "sessions",
     [
-        pytest.param([{"id": "session", "status": "stopped"}], False, id="session-stopped"),
-        pytest.param([], False, id="no-sessions"),
-        pytest.param([READY_SESSION], True, id="t3-quit"),
+        pytest.param([{"id": "session", "status": "stopped"}], id="session-stopped"),
+        pytest.param([], id="no-sessions"),
     ],
 )
 def test_ended_session_fails_task_with_subagent_running(
-    t3_server, follow_ups, ledger_path, monkeypatch, sessions, is_t3_quitting
+    t3_server, follow_ups, ledger_path, sessions
 ):
     follow_ups[:] = [projection(RUNNING_SUBAGENT, runs=[FIRST_RUN_ENDED], sessions=sessions)]
-    if is_t3_quitting:
-        act_after_each_poll(monkeypatch, lambda: t3_server.runtime_path.unlink(missing_ok=True))
 
     task = run_t3_task(ledger_path)
 
@@ -800,3 +874,90 @@ def test_cancelled_task_stops_waiting_for_subagents(
     task = run_t3_task(ledger_path)
 
     assert task["status"] == ledger.STATUS_CANCELLED
+
+
+@pytest.mark.parametrize(
+    "is_quitting_during_send",
+    [pytest.param(True, id="during-send"), pytest.param(False, id="after-send")],
+)
+def test_t3_code_quitting_during_run_keeps_task_running_until_resumed(
+    t3_server, follow_ups, ledger_path, monkeypatch, is_quitting_during_send
+):
+    follow_ups[:] = [projection(RUNNING_SUBAGENT, runs=[FIRST_RUN_ENDED], sessions=[READY_SESSION])]
+    is_quitting = [True]
+
+    def quit_t3_code() -> None:
+        if is_quitting[0]:
+            t3_server.runtime_path.unlink(missing_ok=True)
+
+    if is_quitting_during_send:
+        (t3_server.home / "send-quits").touch()
+        write_send_result(t3_server, 1, error="connection closed")
+        follow_ups.insert(0, t3_code.T3CodeError("connection refused"))
+    else:
+        act_after_each_poll(monkeypatch, quit_t3_code)
+
+    task = run_t3_task(ledger_path)
+
+    assert task["status"] == ledger.STATUS_RUNNING
+    is_quitting[0] = False
+    t3_server.mark_running()
+    follow_ups[:] = [
+        projection(
+            ENDED_SUBAGENT,
+            later_run_message(LATER_REPLY),
+            runs=[FIRST_RUN_ENDED, LATER_RUN_ENDED],
+            sessions=[READY_SESSION],
+        )
+    ]
+    started_task_ids = record_started_executors(monkeypatch)
+    launch_agent.run_launch_agent_pass()
+    assert started_task_ids == [support.TASK_ID]
+    task = execute(ledger_path)
+    assert task["status"] == ledger.STATUS_FINISHED
+    assert task["result"] == LATER_REPLY
+
+
+SERVER_STOP_CANCELLED_RUN = {**FIRST_RUN_ENDED, "status": "cancelled"}
+
+
+FAILED_CONTINUATION_START = {
+    "id": "failed-continuation",
+    "ordinal": 2,
+    "status": "failed",
+    "activeAttemptId": "attempt",
+    "restartContinuationOfRunId": FIRST_RUN_ID,
+}
+
+
+@pytest.mark.parametrize(
+    "interrupted_runs",
+    [
+        pytest.param([SERVER_STOP_CANCELLED_RUN], id="continued"),
+        pytest.param(
+            [SERVER_STOP_CANCELLED_RUN, FAILED_CONTINUATION_START], id="continuation-start-retried"
+        ),
+    ],
+)
+def test_run_cancelled_by_t3_code_restart_finishes_with_continuation_run(
+    t3_server, follow_ups, ledger_path, interrupted_runs
+):
+    write_send_result(t3_server, 1, error="cancelled")
+    continuation_run = {
+        **LATER_RUN_ENDED,
+        "ordinal": len(interrupted_runs) + 1,
+        "restartContinuationOfRunId": interrupted_runs[-1]["id"],
+    }
+    follow_ups[:] = [
+        projection(runs=interrupted_runs, sessions=[READY_SESSION]),
+        projection(
+            later_run_message(LATER_REPLY),
+            runs=[*interrupted_runs, continuation_run],
+            sessions=[READY_SESSION],
+        ),
+    ]
+
+    task = run_t3_task(ledger_path)
+
+    assert task["status"] == ledger.STATUS_FINISHED
+    assert task["result"] == LATER_REPLY

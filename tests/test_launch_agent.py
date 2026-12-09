@@ -98,6 +98,7 @@ def test_launch_agent_pass_starts_due_tasks_and_fails_abandoned_ones(ledger_path
 
     assert started_task_ids == [support.TASK_ID]
     assert support.read_tasks(ledger_path)["dead"]["status"] == ledger.STATUS_FAILED
+    assert support.read_tasks(ledger_path)["dead"]["result"] == launch_agent.ABANDONED_TASK_REASON
     assert support.read_tasks(ledger_path)["future"]["status"] == ledger.STATUS_SCHEDULED
 
 

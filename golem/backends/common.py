@@ -123,6 +123,7 @@ class RunOutcome:
     working_directory: str | None = None
     reset_time: datetime | None = None
     stop_reason: str | None = None
+    is_watch_lost: bool = False
 
 
 class UsageBackend(Protocol):

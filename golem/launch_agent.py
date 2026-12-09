@@ -27,6 +27,7 @@ LAUNCH_AGENT_ERROR = "golem: the agent is not installed or is out of date; run g
 LAUNCH_AGENT_LABEL = "com.github.bdeering1.golem"
 LAUNCH_AGENT_INTERVAL_SECONDS = 300
 LAUNCH_AGENT_POLL_SECONDS = 10
+ABANDONED_TASK_REASON = "golem stopped before the task finished"
 
 
 def launch_agent_plist_path() -> Path:
@@ -144,10 +145,15 @@ def run_launch_agent_pass() -> list[subprocess.Popen[bytes]]:
         ledger.remove_interrupted_ledger_writes()
         for task_id, task in tasks.items():
             if task["status"] == ledger.STATUS_RUNNING:
-                if locks.is_run_lock_free(task["session_id"]):
+                if not locks.is_run_lock_free(task["session_id"]):
+                    continue
+                if not t3.is_watch_resumable(task):
                     task["status"] = ledger.STATUS_FAILED
+                    task["result"] = ABANDONED_TASK_REASON
                     failed_tasks.append((task_id, task.copy()))
                     hook_directories |= claude_hooks.hook_affected_directories(tasks, task)
+                elif is_t3_code_running:
+                    due_tasks.append((task_id, task.copy()))
             elif (
                 (
                     task["status"] == ledger.STATUS_SCHEDULED
@@ -178,13 +184,27 @@ def run_launch_agent_pass() -> list[subprocess.Popen[bytes]]:
     return processes
 
 
+def is_waiting_for_t3_code(task: ledger.Task, *, is_t3_code_running: bool) -> bool:
+    return (
+        not is_t3_code_running
+        and t3.is_watch_resumable(task)
+        and locks.is_run_lock_free(task["session_id"])
+    )
+
+
 def has_pending_tasks(tasks: ledger.Tasks) -> bool:
+    is_t3_code_running = t3_code.is_running()
     return any(
-        task["status"] in {ledger.STATUS_SCHEDULED, ledger.STATUS_RUNNING}
+        task["status"] == ledger.STATUS_SCHEDULED
+        or (
+            task["status"] == ledger.STATUS_RUNNING
+            and not is_waiting_for_t3_code(task, is_t3_code_running=is_t3_code_running)
+        )
         or (
             task["status"] == ledger.STATUS_WAITING
             and (parent := tasks.get(task.get("after", ""))) is not None
             and chains.can_start_dependents(parent)
+            and not chains.has_running_dependent(tasks, task.get("after", ""))
         )
         for task in tasks.values()
     )

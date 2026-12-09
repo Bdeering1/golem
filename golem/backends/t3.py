@@ -24,6 +24,9 @@ EFFORT_ARGUMENT = "--effort"
 PERMISSION_MODE_ARGUMENT = "--permission-mode"
 SUPPORTED_ARGUMENTS = {PROVIDER_ARGUMENT, MODEL_ARGUMENT, EFFORT_ARGUMENT, PERMISSION_MODE_ARGUMENT}
 PROJECTION_POLL_SECONDS = 2
+RESTART_CONTINUATION_WAIT_SECONDS = 300
+RUN_INTERRUPT_REQUEST_ITEM_TYPE = "run_interrupt_request"
+UNRETRIED_FAILURE_CLASSES = {"usage_limit", "permission_error", "validation_error"}
 ANSWER_POLL_SECONDS = 10
 TOKEN_REISSUE_SECONDS = 60 * 60
 EXIT_WAITING_FOR_ANSWER = 2
@@ -34,7 +37,10 @@ COMPLETED_STATUS = "completed"
 SUBAGENT_ITEM_TYPE = "subagent"
 SESSION_ENDED_STATUSES = {"stopped", "error"}
 SESSION_STOPPED_REASON = "T3 Code stopped the session before its subagents finished"
+THREAD_MISSING_REASON = "the T3 Code thread no longer exists"
+NO_RUN_REASON = "the T3 Code thread has no run"
 USAGE_LIMIT_FAILURE_CLASS = "usage_limit"
+LOST_WATCH_OUTCOME = common.RunOutcome(1, None, is_usage_limit=False, is_watch_lost=True)
 
 
 @dataclass(frozen=True)
@@ -94,6 +100,19 @@ def is_waiting_for_answer(task: ledger.Task) -> bool:
 def is_session_waiting_for_answer(tasks: ledger.Tasks, task_id: str, session_id: str) -> bool:
     task = tasks.get(task_id)
     return task is not None and task["session_id"] == session_id and is_waiting_for_answer(task)
+
+
+def is_watch_resumable(task: ledger.Task) -> bool:
+    return (
+        task["backend"] == ledger.BACKEND_T3
+        and task["status"] == ledger.STATUS_RUNNING
+        and "t3_code_thread_id" in task
+    )
+
+
+def is_session_watch_resumable(tasks: ledger.Tasks, task_id: str, session_id: str) -> bool:
+    task = tasks.get(task_id)
+    return task is not None and task["session_id"] == session_id and is_watch_resumable(task)
 
 
 def conversation_id(task: ledger.Task) -> str:
@@ -252,6 +271,12 @@ class ThreadWatcher:
             return projection
         return None
 
+    def is_origin_changed(self) -> bool:
+        try:
+            return t3_code.server_origin() != self.origin
+        except t3_code.T3_CODE_ERRORS:
+            return True
+
     def request_generated_title(self, projection: ledger.JsonObject) -> None:
         # T3 Code titles from the thread's messages and produces nothing while it has none.
         if not self.is_title_request_pending or not any(
@@ -262,12 +287,7 @@ class ThreadWatcher:
         self.update_thread_metadata({"regenerateTitle": True})
 
     def is_task_running(self) -> bool:
-        task = ledger.load_tasks().get(self.task_id)
-        return (
-            task is not None
-            and task["session_id"] == self.session_id
-            and task["status"] == ledger.STATUS_RUNNING
-        )
+        return ledger.is_session_running(ledger.load_tasks(), self.task_id, self.session_id)
 
     def last_failed_error(self) -> ledger.JsonObject:
         failed_errors = [
@@ -446,6 +466,43 @@ def has_active_run(run: ledger.JsonObject | None) -> bool:
     return run is not None and run.get("status") not in TERMINAL_RUN_STATUSES
 
 
+def run_items(projection: ledger.JsonObject, run: ledger.JsonObject) -> list[ledger.JsonObject]:
+    return [
+        item
+        for item in json_objects(projection.get("turnItems"))
+        if item.get("runId") == run.get("id")
+    ]
+
+
+def is_continuation_start_retried(projection: ledger.JsonObject, run: ledger.JsonObject) -> bool:
+    if run.get("status") != "failed" or run.get("restartContinuationOfRunId") is None:
+        return False
+    if any(
+        turn.get("runAttemptId") == run.get("activeAttemptId")
+        for turn in json_objects(projection.get("providerTurns"))
+    ):
+        return False
+    failures = [ledger.json_object(item.get("failure")) for item in run_items(projection, run)]
+    return not any(
+        failure is not None and failure.get("class") in UNRETRIED_FAILURE_CLASSES
+        for failure in failures
+    )
+
+
+def is_awaiting_restart_continuation(
+    projection: ledger.JsonObject, run: ledger.JsonObject | None
+) -> bool:
+    thread = ledger.json_object(projection.get("thread")) or {}
+    if run is None or thread.get("deletedAt") is not None:
+        return False
+    if run.get("status") == t3_code.CANCELLED_RUN_STATUS:
+        return not any(
+            item.get("type") == RUN_INTERRUPT_REQUEST_ITEM_TYPE
+            for item in run_items(projection, run)
+        )
+    return is_continuation_start_retried(projection, run)
+
+
 def has_unfinished_subagent_work(
     projection: ledger.JsonObject, run: ledger.JsonObject | None
 ) -> bool:
@@ -540,6 +597,7 @@ def wait_for_quiet_thread(
 ) -> common.RunOutcome | None:
     # T3 Code runs a subagent's follow-up in a new run, which `thread send --wait` doesn't follow.
     # Without a send outcome, the latest run's outcome is the result.
+    continuation_deadline: float | None = None
     while True:
         if projection is not None:
             if is_sent_run_cancelled_before_start(projection, watcher):
@@ -548,12 +606,20 @@ def wait_for_quiet_thread(
             if is_request_pending(projection):
                 return waiting_outcome(last_reply(projection, run))
             is_active = has_active_run(run)
+            # T3 Code cancels unfinished runs when its server stops or starts, then continues
+            # them in a new run if its continue-after-restart setting is on, retrying failed starts.
+            if not is_awaiting_restart_continuation(projection, run):
+                continuation_deadline = None
+            else:
+                if continuation_deadline is None:
+                    continuation_deadline = time.monotonic() + RESTART_CONTINUATION_WAIT_SECONDS
+                is_active = time.monotonic() < continuation_deadline
             if not is_active and not has_unfinished_subagent_work(projection, run):
                 return latest_run_outcome(outcome, projection, run, watcher)
             if not is_active and is_session_ended(projection):
                 return failed_outcome(SESSION_STOPPED_REASON)
-        if not t3_code.is_running():
-            return failed_outcome(SESSION_STOPPED_REASON)
+        if not t3_code.is_running() or (projection is None and watcher.is_origin_changed()):
+            return LOST_WATCH_OUTCOME
         if not watcher.is_task_running():
             return outcome
         time.sleep(PROJECTION_POLL_SECONDS)
@@ -601,6 +667,8 @@ def run(
         )
         watcher.skip_previous_items()
         returncode, stdout, stderr = send_message(task, thread_id, watcher, lock_file_descriptors)
+        if returncode not in {0, EXIT_WAITING_FOR_ANSWER} and not t3_code.is_running():
+            return LOST_WATCH_OUTCOME
         output = send_output(stdout)
         run_id = output.get("runId")
         watcher.run_id = run_id if isinstance(run_id, str) else None
@@ -624,14 +692,19 @@ def mark_answered_task_running(task_id: str, session_id: str) -> bool:
         return True
 
 
-def watch_waiting_thread(task_id: str, task: ledger.Task) -> common.RunOutcome | None:
+def resumed_watch_outcome(
+    task_id: str,
+    task: ledger.Task,
+    watch: Callable[[ThreadWatcher], common.RunOutcome | None],
+    unwatchable_outcome: common.RunOutcome | None,
+) -> common.RunOutcome | None:
     if not t3_code.is_running():
-        return None
+        return unwatchable_outcome
     try:
         origin = t3_code.server_origin()
         token = t3_code.issue_token()
     except t3_code.T3_CODE_ERRORS:
-        return None
+        return unwatchable_outcome
     session_id = task["session_id"]
     thread_id = task.get("t3_code_thread_id") or conversation_id(task)
     progress_path = progress_log.progress_path(session_id)
@@ -644,15 +717,41 @@ def watch_waiting_thread(task_id: str, task: ledger.Task) -> common.RunOutcome |
         watcher = task_thread_watcher(task_id, task, thread_id, origin, token, record_progress)
         if progress_recorded_at is not None:
             watcher.skip_previous_items(progress_recorded_at)
-        projection = watcher.poll()
-        while projection is not None and is_request_pending(projection):
-            if not is_session_waiting_for_answer(ledger.load_tasks(), task_id, session_id):
-                return None
-            time.sleep(ANSWER_POLL_SECONDS)
-            projection = watcher.poll()
-        if projection is None or not mark_answered_task_running(task_id, session_id):
-            return None
-        outcome = wait_for_quiet_thread(None, watcher, projection)
+        outcome = watch(watcher)
     if outcome is not None and outcome.is_usage_limit:
         watcher.disable_auto_resume()
     return outcome
+
+
+def answered_thread_outcome(watcher: ThreadWatcher) -> common.RunOutcome | None:
+    projection = watcher.poll()
+    while projection is not None and is_request_pending(projection):
+        if not is_session_waiting_for_answer(
+            ledger.load_tasks(), watcher.task_id, watcher.session_id
+        ):
+            return None
+        time.sleep(ANSWER_POLL_SECONDS)
+        projection = watcher.poll()
+    if projection is None or not mark_answered_task_running(watcher.task_id, watcher.session_id):
+        return None
+    return wait_for_quiet_thread(None, watcher, projection)
+
+
+def running_thread_outcome(watcher: ThreadWatcher) -> common.RunOutcome | None:
+    projection = watcher.poll()
+    if projection is None:
+        if t3_code.is_thread_missing(watcher.thread_id):
+            return failed_outcome(THREAD_MISSING_REASON)
+        return LOST_WATCH_OUTCOME
+    if t3_code.latest_run_not_cancelled_before_start(projection) is None:
+        return failed_outcome(NO_RUN_REASON)
+    return wait_for_quiet_thread(None, watcher, projection)
+
+
+def watch_waiting_thread(task_id: str, task: ledger.Task) -> common.RunOutcome | None:
+    return resumed_watch_outcome(task_id, task, answered_thread_outcome, None)
+
+
+def watch_running_thread(task_id: str, task: ledger.Task) -> common.RunOutcome | None:
+    """Return None when the task stopped running while watched."""
+    return resumed_watch_outcome(task_id, task, running_thread_outcome, LOST_WATCH_OUTCOME)
