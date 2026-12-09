@@ -73,18 +73,9 @@ def start_hold(tasks: ledger.Tasks, now: datetime) -> StartHold | None:
     return resource_hold() or (HOLD_INTERVAL if is_recent_start(now) else None)
 
 
-def is_known_directory_busy(tasks: ledger.Tasks, task: ledger.Task) -> bool:
-    if task_directories.is_recorded_worktree_overridden(task):
-        worktree, _ = task_directories.resolved_worktree(tasks, task)
-        return worktree is not None and locks.is_directory_busy(worktree)
-    recorded = task_directories.recorded_worktree(tasks, task)
-    if recorded is not None:
-        directory = recorded[0]
-    elif task_directories.is_worktree_left_to_agent(task):
-        directory = task["cwd"]
-    else:
-        return False
-    return locks.is_directory_busy(directory)
+def is_claim_directory_busy(tasks: ledger.Tasks, task: ledger.Task) -> bool:
+    worktree, _ = task_directories.resolved_worktree(tasks, task)
+    return locks.is_directory_busy(ledger.directory_to_lock(task, worktree))
 
 
 def due_time(tasks: ledger.Tasks, task: ledger.Task, now: datetime) -> datetime:
@@ -101,15 +92,15 @@ def start_candidates(tasks: ledger.Tasks, now: datetime) -> list[StartCandidate]
         if (
             task["status"] == ledger.STATUS_SCHEDULED
             and "due_at" in task
-            and due_time(tasks, task, now) <= now
-            and not is_known_directory_busy(tasks, task)
+            and (task_due_at := due_time(tasks, task, now)) <= now
+            and not is_claim_directory_busy(tasks, task)
         ):
-            candidates.append(StartCandidate(due_time(tasks, task, now), task_id, task_id))
+            candidates.append(StartCandidate(task_due_at, task_id, task_id))
         elif (
             chains.can_start_dependents(task)
             and (dependent_ids := chains.waiting_dependent_ids(tasks, task_id))
             and not chains.has_running_dependent(tasks, task_id)
-            and not is_known_directory_busy(tasks, tasks[dependent_ids[0]])
+            and not is_claim_directory_busy(tasks, tasks[dependent_ids[0]])
             and locks.is_run_lock_free(task["session_id"])
         ):
             dependent = tasks[dependent_ids[0]]

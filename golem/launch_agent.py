@@ -16,7 +16,7 @@ from golem import (
     notifications,
     progress_log,
     spawn,
-    start_holds,
+    start_queue,
     t3_code,
     thread_settling,
     usage_windows,
@@ -147,9 +147,9 @@ def run_launch_agent_pass() -> list[subprocess.Popen[bytes]]:
                 and locks.is_run_lock_free(task["session_id"])
             ):
                 due_tasks.append((task_id, task.copy()))
-        candidates = start_holds.start_candidates(tasks, now)
-        hold = start_holds.start_hold(tasks, now) if candidates else None
-        start_holds.record_resource_holds(tasks, candidates, hold)
+        candidates = start_queue.start_candidates(tasks, now)
+        hold = start_queue.start_hold(tasks, now) if candidates else None
+        start_queue.record_resource_holds(tasks, candidates, hold)
         if candidates and hold is None:
             executor_task_id = candidates[0].executor_task_id
             due_tasks.append((executor_task_id, tasks[executor_task_id].copy()))

@@ -23,7 +23,7 @@ from golem import (
     progress_log,
     scheduling,
     spawn,
-    start_holds,
+    start_queue,
     t3_code,
 )
 from golem.backends import claude
@@ -454,7 +454,7 @@ def test_agent_waits_to_start_tasks_until_their_known_directory_is_free(
             locks.release_lock(directory_lock_file)
     assert started_task_ids == []
 
-    candidates = start_holds.start_candidates(ledger.load_tasks(), datetime.now(UTC))
+    candidates = start_queue.start_candidates(ledger.load_tasks(), datetime.now(UTC))
 
     assert {candidate.executor_task_id for candidate in candidates} == {
         support.PARENT_ID,

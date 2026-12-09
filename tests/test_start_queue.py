@@ -4,14 +4,14 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from golem import executor, launch_agent, ledger, locks, spawn, start_holds
+from golem import executor, launch_agent, ledger, locks, spawn, start_queue
 from tests import support
 
 RUNNING_ID = "run1"
 EARLIER_ID = "ear1"
 
 
-@pytest.fixture(autouse=True)
+@pytest.fixture
 def running_task_lock():
     run_lock_file = locks.acquire_run_lock(f"{RUNNING_ID}-session")
     assert run_lock_file is not None
@@ -39,6 +39,7 @@ def write_due_task(ledger_path, *, is_other_running: bool) -> None:
     support.write_tasks(ledger_path, tasks)
 
 
+@pytest.mark.usefixtures("running_task_lock")
 @pytest.mark.parametrize(
     ("pressure", "load_average", "expected_hold"),
     [
@@ -73,16 +74,17 @@ def test_agent_starts_due_task_under_load_when_nothing_runs(
     assert started_task_ids == [support.TASK_ID]
 
 
+@pytest.mark.usefixtures("running_task_lock")
 def test_agent_starts_at_most_one_task_per_minute_while_another_runs(ledger_path, started_task_ids):
     write_due_task(ledger_path, is_other_running=True)
-    start_holds.record_start()
+    start_queue.record_start()
 
     launch_agent.run_launch_agent_pass()
     assert started_task_ids == []
     assert "resource_hold" not in support.read_task(ledger_path)
 
-    minute_ago = time.time() - start_holds.START_INTERVAL.total_seconds()
-    os.utime(start_holds.last_start_path(), (minute_ago, minute_ago))
+    minute_ago = time.time() - start_queue.START_INTERVAL.total_seconds()
+    os.utime(start_queue.last_start_path(), (minute_ago, minute_ago))
     launch_agent.run_launch_agent_pass()
     assert started_task_ids == [support.TASK_ID]
 
@@ -103,7 +105,20 @@ def test_agent_starts_earliest_due_task_first(ledger_path, started_task_ids):
     assert started_task_ids == [EARLIER_ID]
 
 
-def test_next_chain_step_waits_behind_task_that_became_due_earlier(ledger_path):
+@pytest.mark.usefixtures("running_task_lock")
+@pytest.mark.parametrize(
+    ("other_task", "pressure"),
+    [
+        (
+            support.task_record(ledger.STATUS_SCHEDULED, task_id=EARLIER_ID, due_at=minutes_ago(1)),
+            "1",
+        ),
+        (support.task_record(ledger.STATUS_RUNNING, task_id=RUNNING_ID), "2"),
+    ],
+    ids=["became-due-earlier", "memory-pressure"],
+)
+def test_next_chain_step_is_held_in_parent_executor(ledger_path, monkeypatch, other_task, pressure):
+    monkeypatch.setenv("GOLEM_MEMORY_PRESSURE", pressure)
     support.write_tasks(
         ledger_path,
         {
@@ -111,9 +126,7 @@ def test_next_chain_step_waits_behind_task_that_became_due_earlier(ledger_path):
             support.CHILD_ID: support.task_record(
                 ledger.STATUS_WAITING, task_id=support.CHILD_ID, after=support.PARENT_ID
             ),
-            EARLIER_ID: support.task_record(
-                ledger.STATUS_SCHEDULED, task_id=EARLIER_ID, due_at=minutes_ago(1)
-            ),
+            "other": other_task,
         },
     )
     parent = support.read_task(ledger_path, support.PARENT_ID)
@@ -122,6 +135,34 @@ def test_next_chain_step_waits_behind_task_that_became_due_earlier(ledger_path):
     assert support.read_task(ledger_path, support.CHILD_ID)["status"] == ledger.STATUS_WAITING
 
 
+def test_task_that_cannot_claim_its_directory_does_not_block_later_tasks(
+    ledger_path, started_task_ids, tmp_path
+):
+    busy_directory = tmp_path / "busy"
+    busy_directory.mkdir()
+    support.write_tasks(
+        ledger_path,
+        {
+            EARLIER_ID: support.task_record(
+                ledger.STATUS_SCHEDULED,
+                task_id=EARLIER_ID,
+                cwd=str(busy_directory),
+                due_at=minutes_ago(2),
+            ),
+            support.TASK_ID: support.task_record(ledger.STATUS_SCHEDULED, due_at=minutes_ago(1)),
+        },
+    )
+    directory_lock_file = locks.acquire_lock(locks.directory_lock_path(str(busy_directory)))
+    try:
+        launch_agent.run_launch_agent_pass()
+    finally:
+        assert directory_lock_file is not None
+        locks.release_lock(directory_lock_file)
+
+    assert started_task_ids == [support.TASK_ID]
+
+
+@pytest.mark.usefixtures("running_task_lock")
 def test_held_chain_step_shows_resource_hold(ledger_path, capsys, monkeypatch):
     monkeypatch.setenv("GOLEM_MEMORY_PRESSURE", "2")
     support.write_tasks(
