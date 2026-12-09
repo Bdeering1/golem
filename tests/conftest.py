@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from golem import cli, ledger, migrations, t3_code
+from golem import app_install, cli, ledger, migrations, t3_code
 from golem.clients import codex_app
 from tests import support, t3_support
 
@@ -283,6 +283,31 @@ def write_pull_requests(fake_commands):
 @pytest.fixture
 def ledger_path():
     return ledger.ledger_path()
+
+
+@pytest.fixture
+def applications(monkeypatch, tmp_path):
+    directory = tmp_path / "Applications"
+    directory.mkdir()
+    monkeypatch.setattr(app_install, "SYSTEM_APPLICATIONS", directory)
+    yield directory
+    directory.chmod(0o755)
+
+
+@pytest.fixture
+def running_app(monkeypatch, tmp_path, fake_commands):
+    marker = tmp_path / "app-running"
+    command_path = tmp_path / "process-bin"
+    command_path.mkdir()
+    for name, script in {
+        "pgrep": '#!/bin/sh\n[ -e "$GOLEM_APP_RUNNING" ]\n',
+        "pkill": '#!/bin/sh\nrm -f "$GOLEM_APP_RUNNING"\n',
+    }.items():
+        (command_path / name).write_text(script, encoding="utf-8")
+        (command_path / name).chmod(0o755)
+    monkeypatch.setenv("PATH", f"{command_path}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("GOLEM_APP_RUNNING", str(marker))
+    return marker
 
 
 @pytest.fixture
