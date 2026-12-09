@@ -499,6 +499,11 @@ fn short_age_text(timestamp: Option<&str>, now: DateTime<Local>) -> String {
 }
 
 fn list_reason(task: &Task) -> String {
+    match task.resource_hold.as_deref() {
+        Some("memory") => return "waiting for memory".to_string(),
+        Some("cpu") => return "waiting for CPU".to_string(),
+        _ => {}
+    }
     if let Some(reason) = task
         .gate_stop_reason
         .as_deref()
@@ -1076,7 +1081,9 @@ pub fn row_reason(row: &Row, snapshot: &Snapshot) -> String {
                 .replace(WAITING_DIRECTORY_TEXT, BUSY_DIRECTORY_TEXT)
         }
         Status::Waiting => {
-            if row.detail.is_empty() {
+            if task.resource_hold.is_some() {
+                list_reason(task)
+            } else if row.detail.is_empty() {
                 String::new()
             } else {
                 format!("after {}", row.detail)

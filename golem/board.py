@@ -862,6 +862,8 @@ def row_reason(row: display.ListRow, snapshot: BoardSnapshot) -> str:
         reason = display.list_reason(task).replace(str(Path.home()), "~")
         return reason.replace(WAITING_DIRECTORY_TEXT, BUSY_DIRECTORY_TEXT)
     if row.status == ledger.STATUS_WAITING:
+        if "resource_hold" in task:
+            return display.list_reason(task)
         return f"after {row.detail}" if row.detail else ""
     if row.status == ledger.STATUS_CANCELLED:
         return row.detail or ledger.STATUS_CANCELLED

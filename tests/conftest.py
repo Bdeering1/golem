@@ -216,6 +216,13 @@ else
     printf '[]'
 fi
 """,
+        "sysctl": """#!/bin/sh
+case "$2" in
+    kern.memorystatus_vm_pressure_level) echo "${GOLEM_MEMORY_PRESSURE:-1}" ;;
+    hw.physicalcpu) echo 8 ;;
+    vm.loadavg) echo "{ ${GOLEM_LOAD_AVERAGE:-0.00} 0.00 0.00 }" ;;
+esac
+""",
     }.items():
         path = command_path / name
         path.write_text(script, encoding="utf-8")

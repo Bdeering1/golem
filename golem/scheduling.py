@@ -100,12 +100,14 @@ def cancel_task(task_id: str) -> int:
             raise SystemExit(f"golem: task cannot be cancelled: {task_id}")
         previous_status = task["status"]
         task["status"] = ledger.STATUS_CANCELLED
+        task.pop("resource_hold", None)
         pending_task_ids = [task_id]
         while pending_task_ids:
             parent_id = pending_task_ids.pop()
             for waiting_task_id in chains.waiting_dependent_ids(tasks, parent_id):
                 waiting_task = tasks[waiting_task_id]
                 waiting_task["status"] = ledger.STATUS_CANCELLED
+                waiting_task.pop("resource_hold", None)
                 pending_task_ids.append(waiting_task_id)
         directories = claude_hooks.hook_affected_directories(tasks, task)
         cancelled_task = task.copy()

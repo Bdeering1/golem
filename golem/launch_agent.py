@@ -16,12 +16,13 @@ from golem import (
     notifications,
     progress_log,
     spawn,
+    start_queue,
     t3_code,
     thread_settling,
     usage_windows,
 )
 from golem.backends import claude_hooks, t3
-from golem.worktrees import branch_pull_requests, task_directories, worktree_cleanup
+from golem.worktrees import branch_pull_requests, worktree_cleanup
 
 LAUNCH_AGENT_ERROR = "golem: the agent is not installed or is out of date; run golem agent install"
 LAUNCH_AGENT_LABEL = "com.github.bdeering1.golem"
@@ -119,20 +120,6 @@ def wake_launch_agent_and_report(task_id: str, when: datetime) -> int:
     return 0
 
 
-def is_known_directory_busy(tasks: ledger.Tasks, task: ledger.Task) -> bool:
-    if task_directories.is_recorded_worktree_overridden(task):
-        worktree, _ = task_directories.resolved_worktree(tasks, task)
-        return worktree is not None and locks.is_directory_busy(worktree)
-    recorded = task_directories.recorded_worktree(tasks, task)
-    if recorded is not None:
-        directory = recorded[0]
-    elif task_directories.is_worktree_left_to_agent(task):
-        directory = task["cwd"]
-    else:
-        return False
-    return locks.is_directory_busy(directory)
-
-
 def run_launch_agent_pass() -> list[subprocess.Popen[bytes]]:
     rotate_agent_log()
     now = datetime.now(UTC)
@@ -155,26 +142,17 @@ def run_launch_agent_pass() -> list[subprocess.Popen[bytes]]:
                 elif is_t3_code_running:
                     due_tasks.append((task_id, task.copy()))
             elif (
-                (
-                    task["status"] == ledger.STATUS_SCHEDULED
-                    and (due_at := task.get("due_at")) is not None
-                    and datetime.fromisoformat(due_at) <= now
-                    and not is_known_directory_busy(tasks, task)
-                )
-                or (
-                    chains.can_start_dependents(task)
-                    and (dependent_ids := chains.waiting_dependent_ids(tasks, task_id))
-                    and not chains.has_running_dependent(tasks, task_id)
-                    and not is_known_directory_busy(tasks, tasks[dependent_ids[0]])
-                    and locks.is_run_lock_free(task["session_id"])
-                )
-                or (
-                    is_t3_code_running
-                    and t3.is_waiting_for_answer(task)
-                    and locks.is_run_lock_free(task["session_id"])
-                )
+                is_t3_code_running
+                and t3.is_waiting_for_answer(task)
+                and locks.is_run_lock_free(task["session_id"])
             ):
                 due_tasks.append((task_id, task.copy()))
+        candidates = start_queue.start_candidates(tasks, now)
+        hold = start_queue.start_hold(tasks, now) if candidates else None
+        start_queue.record_resource_holds(tasks, candidates, hold)
+        if candidates and hold is None:
+            executor_task_id = candidates[0].executor_task_id
+            due_tasks.append((executor_task_id, tasks[executor_task_id].copy()))
     for directory in hook_directories:
         claude_hooks.sync_hooks(directory)
     notifications.notify_failed_tasks(failed_tasks)

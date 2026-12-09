@@ -54,6 +54,9 @@ THREAD_STATE_DELETED: ThreadState = "deleted"
 ThreadSettle = Literal["pending", "done"]
 THREAD_SETTLE_PENDING: ThreadSettle = "pending"
 THREAD_SETTLE_DONE: ThreadSettle = "done"
+ResourceHold = Literal["memory", "cpu"]
+RESOURCE_HOLD_MEMORY: ResourceHold = "memory"
+RESOURCE_HOLD_CPU: ResourceHold = "cpu"
 PullRequestState = Literal["open", "merged", "closed"]
 PULL_REQUEST_STATES: tuple[PullRequestState, ...] = get_args(PullRequestState)
 PULL_REQUEST_STATE_OPEN: PullRequestState = "open"
@@ -111,6 +114,7 @@ class Task(TypedDict):
     account: NotRequired[int]
     agent_pid: NotRequired[int]
     command_process_group: NotRequired[int]
+    resource_hold: NotRequired[ResourceHold]
 
 
 class WorktreeResource(TypedDict):
