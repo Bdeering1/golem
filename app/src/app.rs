@@ -9,11 +9,12 @@ use chrono::{DateTime, Local};
 use futures::StreamExt;
 use futures::channel::mpsc::UnboundedReceiver;
 use gpui::{
-    Animation, AnimationExt, AnyElement, AnyView, App, BoxShadow, ClickEvent, ClipboardItem,
-    Context, Div, ElementId, FocusHandle, Font, FontWeight, HighlightStyle, Hsla, KeyDownEvent,
-    MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, ScrollEvent, ScrollHandle, SharedString,
-    Stateful, StyledText, Subscription, Task, TextRun, Transformation, Window, WindowTextSystem,
-    div, linear_color_stop, linear_gradient, point, prelude::*, pulsating_between, radians, svg,
+    Anchor, Animation, AnimationExt, AnyElement, BoxShadow, ClickEvent, ClipboardItem, Context,
+    Div, ElementId, FocusHandle, Font, FontWeight, HighlightStyle, Hsla, KeyDownEvent, MouseButton,
+    MouseDownEvent, MouseMoveEvent, Pixels, ScrollEvent, ScrollHandle, SharedString, Stateful,
+    StyledText, Subscription, Task, TextRun, Transformation, Window, WindowTextSystem, anchored,
+    deferred, div, linear_color_stop, linear_gradient, point, prelude::*, pulsating_between,
+    radians, relative, svg,
 };
 use notify::Watcher;
 use objc2::rc::Retained;
@@ -71,7 +72,7 @@ const PARAGRAPH_GAP: f32 = 7.;
 /// A one-letter keycap's width; a button that hides its keycap while typing pads both sides
 /// by half of it and its gap, so the button keeps its width and its label stays centred.
 const KEYCAP_WIDTH: f32 = 17.;
-const TOOLTIP_POINTER_GAP: f32 = 16.;
+const TOOLTIP_GAP: f32 = 6.;
 const COPIED_DURATION: Duration = Duration::from_millis(1500);
 /// Session fields the palette offers to copy, for handing off to a terminal.
 const COPYABLE_FIELDS: [(&str, &str); 6] = [
@@ -241,6 +242,8 @@ pub struct BoardView {
     /// The activity shown when Follow paused; it stays put while new lines arrive.
     paused_lines: Vec<String>,
     is_session_open: bool,
+    /// The button whose key tooltip is showing.
+    key_tooltip_button: Option<SharedString>,
     /// Clamped sections the user expanded, by toggle id; E expands or collapses all of them.
     expanded_sections: HashSet<&'static str>,
     /// Activity items, by index, whose folded tool calls were opened in place.
@@ -323,37 +326,16 @@ fn kbd(text: &str, theme: &Theme) -> Div {
         .child(text.to_string())
 }
 
+fn quick_action_id(root_id: &str) -> SharedString {
+    SharedString::from(format!("quick-action-{root_id}"))
+}
+
 fn icon(path: &'static str, size: f32, color: Hsla) -> gpui::Svg {
     svg()
         .path(path)
         .size(px(size))
         .flex_none()
         .text_color(color)
-}
-
-struct KeyTooltip {
-    key: String,
-}
-
-impl Render for KeyTooltip {
-    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let theme = Theme::for_appearance(window.appearance());
-        // GPUI places a tooltip 1px from the pointer, so the clear margin keeps it off the label.
-        div().p(px(TOOLTIP_POINTER_GAP)).child(
-            div()
-                .p(px(4.))
-                .rounded(px(6.))
-                .bg(theme.toast)
-                .border_1()
-                .border_color(theme.line)
-                .child(kbd(&self.key, &theme)),
-        )
-    }
-}
-
-fn key_tooltip(action: Action) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
-    let key = key_label(action);
-    move |_, cx| cx.new(|_| KeyTooltip { key: key.clone() }).into()
 }
 
 /// The slow fade on a busy task's icon and button, so an in-flight run doesn't look frozen.
@@ -468,6 +450,7 @@ impl BoardView {
             is_follow_paused: false,
             paused_lines: Vec::new(),
             is_session_open: false,
+            key_tooltip_button: None,
             expanded_sections: HashSet::new(),
             expanded_folds: HashSet::new(),
             shown_root_id: None,
@@ -2844,11 +2827,13 @@ impl BoardView {
                     linear_color_stop(backing, 1.),
                 )))
                 .child(div().h_full().flex().items_center().bg(backing).child(
-                    Self::quick_action_button(action, &row.root_id, false, false, theme, cx),
+                    Self::quick_action_button(action, &row.root_id, false, theme, cx),
                 ))
         });
+        // Keys act on the selection, so only the selected card's button offers its key.
         let quick_action = quick_action.filter(|_| is_selected).map(|action| {
-            Self::quick_action_button(action, &row.root_id, true, self.is_typing(), theme, cx)
+            let button = Self::quick_action_button(action, &row.root_id, true, theme, cx);
+            self.with_key_tooltip(button, quick_action_id(&row.root_id), action, theme, cx)
         });
         div()
             .id(card_id.clone())
@@ -2961,19 +2946,61 @@ impl BoardView {
             )
     }
 
+    /// Shows the action's key centred above the button while it's hovered. GPUI's own tooltip
+    /// follows the pointer, so it lands somewhere different on every hover.
+    fn with_key_tooltip(
+        &self,
+        button: Stateful<Div>,
+        button_id: SharedString,
+        action: Action,
+        theme: &Theme,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        if self.is_typing() {
+            return button;
+        }
+        let is_hovered = self.key_tooltip_button.as_ref() == Some(&button_id);
+        let tooltip = div()
+            .p(px(4.))
+            .rounded(px(6.))
+            .bg(theme.toast)
+            .border_1()
+            .border_color(theme.line)
+            .child(kbd(&key_label(action), theme));
+        button
+            .relative()
+            .on_hover(cx.listener(move |this, is_hovered: &bool, _, cx| {
+                if *is_hovered {
+                    this.key_tooltip_button = Some(button_id.clone());
+                } else if this.key_tooltip_button.as_ref() == Some(&button_id) {
+                    this.key_tooltip_button = None;
+                }
+                cx.notify();
+            }))
+            .when(is_hovered, |this| {
+                this.child(
+                    div()
+                        .absolute()
+                        .top(px(-TOOLTIP_GAP))
+                        .left(relative(0.5))
+                        .child(deferred(
+                            anchored().anchor(Anchor::BottomCenter).child(tooltip),
+                        )),
+                )
+            })
+    }
+
     /// A card's primary action in the collapsed panel, so it runs without opening details.
-    /// Only the selected card's button offers its key, since keys act on the selection.
     fn quick_action_button(
         action: Action,
         root_id: &str,
         is_selected: bool,
-        is_typing: bool,
         theme: &Theme,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) -> Stateful<Div> {
         let root_id = root_id.to_string();
         div()
-            .id(SharedString::from(format!("quick-action-{root_id}")))
+            .id(quick_action_id(&root_id))
             .flex_none()
             .flex()
             .items_center()
@@ -2995,11 +3022,7 @@ impl BoardView {
                 this.select(root_id.clone(), cx);
                 this.request(action, cx);
             }))
-            .when(is_selected && !is_typing, |this| {
-                this.tooltip(key_tooltip(action))
-            })
             .child(action.label())
-            .into_any_element()
     }
 
     fn render_list(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
@@ -3964,7 +3987,7 @@ impl BoardView {
             } else {
                 (theme.fill, theme.text)
             };
-            div()
+            let button = div()
                 .id(action.label())
                 .flex()
                 .items_center()
@@ -3988,8 +4011,8 @@ impl BoardView {
                     }
                 })
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.request(action, cx)))
-                .when(!self.is_typing(), |this| this.tooltip(key_tooltip(action)))
-                .child(label)
+                .child(label);
+            self.with_key_tooltip(button, action.label().into(), action, theme, cx)
         });
         div()
             .flex_1()
