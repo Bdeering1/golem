@@ -330,6 +330,8 @@ fn icon(path: &'static str, size: f32, color: Hsla) -> gpui::Svg {
         .text_color(color)
 }
 
+const TOOLTIP_POINTER_GAP: f32 = 16.;
+
 struct KeyTooltip {
     key: String,
 }
@@ -337,13 +339,16 @@ struct KeyTooltip {
 impl Render for KeyTooltip {
     fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::for_appearance(window.appearance());
-        div()
-            .p(px(4.))
-            .rounded(px(6.))
-            .bg(theme.raised)
-            .border_1()
-            .border_color(theme.line)
-            .child(kbd(&self.key, &theme))
+        // GPUI places a tooltip 1px from the pointer, so the clear margin keeps it off the label.
+        div().p(px(TOOLTIP_POINTER_GAP)).child(
+            div()
+                .p(px(4.))
+                .rounded(px(6.))
+                .bg(theme.toast)
+                .border_1()
+                .border_color(theme.line)
+                .child(kbd(&self.key, &theme)),
+        )
     }
 }
 
