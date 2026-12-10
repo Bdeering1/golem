@@ -8,7 +8,10 @@ use std::sync::LazyLock;
 use chrono::{DateTime, Local, NaiveDate};
 use regex::Regex;
 
-use crate::ledger::{self, AccountEmails, PullRequest, Status, Task, Tasks};
+use crate::ledger::{
+    self, AccountEmails, BACKEND_CLAUDE, BACKEND_T3, DEFAULT_T3_PROVIDER, PullRequest, Status,
+    Task, Tasks,
+};
 
 const CHAIN_DONE_AGE_DAYS: i64 = 7;
 const MIN_WHOLE_HOURS: i64 = 6;
@@ -27,8 +30,6 @@ const DONE_THREAD_STATES: [&str; 3] = ["settled", "archived", "deleted"];
 const THREAD_STATE_UNSETTLED: &str = "unsettled";
 const THREAD_OPEN_TEXT: &str = "thread open, no PR";
 const THREAD_DETAIL_PREFIX: &str = "thread ";
-const BACKEND_CLAUDE: &str = "claude";
-const BACKEND_T3: &str = "t3";
 const MODEL_ARGUMENT: &str = "--model";
 const PROVIDER_ARGUMENT: &str = "--provider";
 const DEFAULT_ACCOUNT_TEXT: &str = "default";
@@ -1279,7 +1280,7 @@ fn agent_argument_value<'a>(agent_args: &'a [String], name: &str) -> Option<&'a 
 }
 
 fn t3_provider(task: &Task) -> &str {
-    agent_argument_value(&task.agent_args, PROVIDER_ARGUMENT).unwrap_or(BACKEND_CLAUDE)
+    agent_argument_value(&task.agent_args, PROVIDER_ARGUMENT).unwrap_or(DEFAULT_T3_PROVIDER)
 }
 
 fn account_text(task: &Task, account_emails: &AccountEmails) -> String {
