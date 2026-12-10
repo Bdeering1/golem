@@ -71,6 +71,7 @@ const PARAGRAPH_GAP: f32 = 7.;
 /// A one-letter keycap's width; a button that hides its keycap while typing pads both sides
 /// by half of it and its gap, so the button keeps its width and its label stays centred.
 const KEYCAP_WIDTH: f32 = 17.;
+const TOOLTIP_POINTER_GAP: f32 = 16.;
 const COPIED_DURATION: Duration = Duration::from_millis(1500);
 /// Session fields the palette offers to copy, for handing off to a terminal.
 const COPYABLE_FIELDS: [(&str, &str); 6] = [
@@ -329,8 +330,6 @@ fn icon(path: &'static str, size: f32, color: Hsla) -> gpui::Svg {
         .flex_none()
         .text_color(color)
 }
-
-const TOOLTIP_POINTER_GAP: f32 = 16.;
 
 struct KeyTooltip {
     key: String,
