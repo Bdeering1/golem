@@ -211,6 +211,12 @@ def projection_native_session_id(projection: ledger.JsonObject) -> str | None:
     return native_id if isinstance(native_id, str) else None
 
 
+def projection_model(projection: ledger.JsonObject, previous_turn_count: int) -> str | None:
+    turns = json_objects(projection.get("providerTurns"))[previous_turn_count:]
+    models = [turn.get("model") for turn in turns]
+    return next((model for model in reversed(models) if isinstance(model, str)), None)
+
+
 @dataclass
 class ThreadWatcher:
     task_id: str
@@ -221,6 +227,8 @@ class ThreadWatcher:
     token: str
     token_issued_at: float
     native_session_id: str | None = None
+    model: str | None = None
+    previous_turn_count: int = 0
     previous_item_ids: set[str] = field(default_factory=set)
     run_items: dict[str, ledger.JsonObject] = field(default_factory=dict)
     recorded_item_ids: set[str] = field(default_factory=set)
@@ -239,7 +247,10 @@ class ThreadWatcher:
 
     def skip_previous_items(self, ended_by: datetime | None = None) -> None:
         with suppress(*t3_code.T3_CODE_ERRORS):
-            items = json_objects(self.projection().get("turnItems"))
+            projection = self.projection()
+            if ended_by is None:
+                self.previous_turn_count = len(json_objects(projection.get("providerTurns")))
+            items = json_objects(projection.get("turnItems"))
             self.previous_item_ids = {
                 cast("str", item["id"])
                 for item in items
@@ -268,6 +279,10 @@ class ThreadWatcher:
                     self.task_id, self.session_id, "native_session_id", native_session_id
                 )
                 self.native_session_id = native_session_id
+            model = projection_model(projection, self.previous_turn_count)
+            if model is not None and model != self.model:
+                common.record_session_field(self.task_id, self.session_id, "model", model)
+                self.model = model
             return projection
         return None
 
