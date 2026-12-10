@@ -3505,7 +3505,7 @@ impl BoardView {
                 this.toggle_session(cx);
                 cx.notify();
             }))
-            .child(Self::section_title("Session", theme))
+            .child(Self::section_title("Session info", theme))
             .child(chevron);
         let section = div()
             .flex()
