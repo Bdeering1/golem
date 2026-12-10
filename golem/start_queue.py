@@ -10,7 +10,7 @@ from golem import chains, ledger, locks
 from golem.worktrees import task_directories
 
 HOLD_INTERVAL: Literal["interval"] = "interval"
-NORMAL_MEMORY_PRESSURE = 1
+MIN_FREE_MEMORY_PERCENT = 15
 START_INTERVAL = timedelta(minutes=1)
 SYSCTL_TIMEOUT_SECONDS = 5
 type StartHold = ledger.ResourceHold | Literal["interval"]
@@ -38,8 +38,12 @@ def sysctl_value(name: str) -> str | None:
 
 
 def resource_hold() -> ledger.ResourceHold | None:
-    pressure = sysctl_value("kern.memorystatus_vm_pressure_level")
-    if pressure is not None and pressure.isdigit() and int(pressure) > NORMAL_MEMORY_PRESSURE:
+    free_memory_percent = sysctl_value("kern.memorystatus_level")
+    if (
+        free_memory_percent is not None
+        and free_memory_percent.isdigit()
+        and int(free_memory_percent) < MIN_FREE_MEMORY_PERCENT
+    ):
         return ledger.RESOURCE_HOLD_MEMORY
     core_count_text = sysctl_value("hw.physicalcpu")
     load_text = sysctl_value("vm.loadavg")

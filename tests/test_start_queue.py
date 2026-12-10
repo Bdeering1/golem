@@ -41,18 +41,18 @@ def write_due_task(ledger_path, *, is_other_running: bool) -> None:
 
 @pytest.mark.usefixtures("running_task_lock")
 @pytest.mark.parametrize(
-    ("pressure", "load_average", "expected_hold"),
+    ("free_memory_percent", "load_average", "expected_hold"),
     [
-        ("2", "0.00", ledger.RESOURCE_HOLD_MEMORY),
-        ("4", "9.00", ledger.RESOURCE_HOLD_MEMORY),
-        ("1", "8.00", ledger.RESOURCE_HOLD_CPU),
+        ("14", "0.00", ledger.RESOURCE_HOLD_MEMORY),
+        ("5", "9.00", ledger.RESOURCE_HOLD_MEMORY),
+        ("15", "8.00", ledger.RESOURCE_HOLD_CPU),
         ("unreadable", "unreadable", None),
     ],
 )
 def test_agent_holds_due_task_while_another_runs_under_load(
-    ledger_path, started_task_ids, monkeypatch, pressure, load_average, expected_hold
+    ledger_path, started_task_ids, monkeypatch, free_memory_percent, load_average, expected_hold
 ):
-    monkeypatch.setenv("GOLEM_MEMORY_PRESSURE", pressure)
+    monkeypatch.setenv("GOLEM_FREE_MEMORY_PERCENT", free_memory_percent)
     monkeypatch.setenv("GOLEM_LOAD_AVERAGE", load_average)
     write_due_task(ledger_path, is_other_running=True)
 
@@ -61,7 +61,7 @@ def test_agent_holds_due_task_while_another_runs_under_load(
     assert started_task_ids == ([] if expected_hold else [support.TASK_ID])
     assert support.read_task(ledger_path).get("resource_hold") == expected_hold
 
-    monkeypatch.setenv("GOLEM_MEMORY_PRESSURE", "1")
+    monkeypatch.setenv("GOLEM_FREE_MEMORY_PERCENT", "50")
     monkeypatch.setenv("GOLEM_LOAD_AVERAGE", "0.00")
     start_queue.record_start()
     launch_agent.run_launch_agent_pass()
@@ -72,7 +72,7 @@ def test_agent_holds_due_task_while_another_runs_under_load(
 def test_agent_starts_due_task_under_load_when_nothing_runs(
     ledger_path, started_task_ids, monkeypatch
 ):
-    monkeypatch.setenv("GOLEM_MEMORY_PRESSURE", "4")
+    monkeypatch.setenv("GOLEM_FREE_MEMORY_PERCENT", "5")
     write_due_task(ledger_path, is_other_running=False)
 
     launch_agent.run_launch_agent_pass()
@@ -113,23 +113,25 @@ def test_agent_starts_earliest_due_task_first(ledger_path, started_task_ids):
 
 @pytest.mark.usefixtures("running_task_lock", "started_task_ids")
 @pytest.mark.parametrize(
-    ("other_task", "pressure", "expected_hold"),
+    ("other_task", "free_memory_percent", "expected_hold"),
     [
         (
             support.task_record(ledger.STATUS_SCHEDULED, task_id=EARLIER_ID, due_at=minutes_ago(1)),
-            "1",
+            "50",
             None,
         ),
         (
             support.task_record(ledger.STATUS_RUNNING, task_id=RUNNING_ID),
-            "2",
+            "14",
             ledger.RESOURCE_HOLD_MEMORY,
         ),
     ],
-    ids=["became-due-earlier", "memory-pressure"],
+    ids=["became-due-earlier", "low-memory"],
 )
-def test_next_chain_step_is_held(ledger_path, monkeypatch, other_task, pressure, expected_hold):
-    monkeypatch.setenv("GOLEM_MEMORY_PRESSURE", pressure)
+def test_next_chain_step_is_held(
+    ledger_path, monkeypatch, other_task, free_memory_percent, expected_hold
+):
+    monkeypatch.setenv("GOLEM_FREE_MEMORY_PERCENT", free_memory_percent)
     support.write_tasks(
         ledger_path,
         {
