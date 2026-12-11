@@ -1,12 +1,15 @@
+import threading
+
 import pytest
 
-from golem import chain_wait, cli, ledger
+from golem import cli, ledger
 from golem.backends import t3
 from tests import support
 
 BRANCH = "feature"
 PULL_REQUEST_URL = "https://github.com/owner/repository/pull/1"
 REPOSITORY_BRANCHES = [{"repository": "owner/repository", "branch": BRANCH}]
+FINISH_DELAY_SECONDS = 0.5
 
 
 def chain(parent_status, child_status, child_fields=None, **parent_fields: object):
@@ -21,16 +24,16 @@ def chain(parent_status, child_status, child_fields=None, **parent_fields: objec
 
 
 @pytest.fixture
-def finishing_sleeps(monkeypatch, ledger_path):
-    sleep_count = 0
-
-    def finish_chain(_seconds) -> None:
-        nonlocal sleep_count
-        sleep_count += 1
-        support.write_tasks(ledger_path, chain(ledger.STATUS_FINISHED, ledger.STATUS_FINISHED))
-
-    monkeypatch.setattr(chain_wait.time, "sleep", finish_chain)
-    return lambda: sleep_count
+def chain_finishes_later(ledger_path):
+    finish_timer = threading.Timer(
+        FINISH_DELAY_SECONDS,
+        ledger.save_json,
+        (ledger_path, chain(ledger.STATUS_FINISHED, ledger.STATUS_FINISHED)),
+    )
+    finish_timer.start()
+    yield
+    finish_timer.cancel()
+    finish_timer.join()
 
 
 @pytest.mark.parametrize(
@@ -71,13 +74,12 @@ def finishing_sleeps(monkeypatch, ledger_path):
     ],
 )
 def test_wait_returns_once_chain_has_ended(
-    ledger_path, capsys, finishing_sleeps, tasks, exit_code, reasons
+    ledger_path, capsys, chain_finishes_later, tasks, exit_code, reasons
 ):
     support.write_tasks(ledger_path, tasks)
 
     assert cli.main(["wait", support.CHILD_ID]) == exit_code
 
-    assert finishing_sleeps() == 0
     lines = capsys.readouterr().out.splitlines()
     assert [line.split()[0] for line in lines] == [support.PARENT_ID, support.CHILD_ID]
     assert [" ".join(line.split(maxsplit=3)[3:]) for line in lines] == reasons
@@ -94,12 +96,11 @@ def test_wait_returns_once_chain_has_ended(
         ),
     ],
 )
-def test_wait_keeps_waiting_while_a_task_will_run(ledger_path, capsys, finishing_sleeps, tasks):
+def test_wait_keeps_waiting_while_a_task_will_run(ledger_path, capsys, chain_finishes_later, tasks):
     support.write_tasks(ledger_path, tasks)
 
     assert cli.main(["wait", support.LABEL]) == 0
 
-    assert finishing_sleeps() == 1
     assert capsys.readouterr().out.split()[2] == ledger.STATUS_FINISHED
 
 

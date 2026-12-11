@@ -1,20 +1,34 @@
-import time
+import os
+import select
 
 from golem import board, chains, display, ledger
 from golem.worktrees import branch_pull_requests
 
-WAIT_POLL_SECONDS = 5
 REASON_STATUSES = {ledger.STATUS_FAILED, ledger.STATUS_BLOCKED}
 
 
 def ended_chain_tasks(task_id: str) -> ledger.Tasks:
-    while True:
-        tasks = ledger.load_tasks()
-        ledger.existing_task(tasks, task_id)
-        chain_ids = chains.chain_task_ids(tasks, task_id)
-        if chains.has_chain_ended(tasks, chain_ids):
-            return {chain_id: task for chain_id, task in tasks.items() if chain_id in chain_ids}
-        time.sleep(WAIT_POLL_SECONDS)
+    # golem replaces the ledger by renaming a temporary file over it, so watch its directory.
+    state_directory_descriptor = os.open(ledger.state_directory(), os.O_RDONLY)
+    state_changes = select.kqueue()
+    try:
+        directory_write = select.kevent(
+            state_directory_descriptor,
+            filter=select.KQ_FILTER_VNODE,
+            flags=select.KQ_EV_ADD | select.KQ_EV_CLEAR,
+            fflags=select.KQ_NOTE_WRITE,
+        )
+        state_changes.control([directory_write], 0)
+        while True:
+            tasks = ledger.load_tasks()
+            ledger.existing_task(tasks, task_id)
+            chain_ids = chains.chain_task_ids(tasks, task_id)
+            if chains.has_chain_ended(tasks, chain_ids):
+                return {chain_id: task for chain_id, task in tasks.items() if chain_id in chain_ids}
+            state_changes.control(None, 1)
+    finally:
+        state_changes.close()
+        os.close(state_directory_descriptor)
 
 
 def task_reason(task: ledger.Task) -> str:
