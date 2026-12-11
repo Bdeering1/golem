@@ -177,6 +177,10 @@ def store_pull_requests(
             task["pull_requests"] = pull_requests
 
 
+def branches_key(task: ledger.Task) -> str:
+    return json.dumps(task.get("repository_branches", []), sort_keys=True)
+
+
 def refresh_pull_requests() -> None:
     tasks = ledger.load_tasks()
     task_ids_by_branches: dict[str, list[str]] = {}
@@ -187,8 +191,7 @@ def refresh_pull_requests() -> None:
             or ledger.has_finished_pull_requests(task)
         ):
             continue
-        branches_key = json.dumps(task["repository_branches"], sort_keys=True)
-        task_ids_by_branches.setdefault(branches_key, []).append(task_id)
+        task_ids_by_branches.setdefault(branches_key(task), []).append(task_id)
     for task_ids in task_ids_by_branches.values():
         pull_requests = task_pull_requests(tasks[task_ids[0]])
         if pull_requests is not None:

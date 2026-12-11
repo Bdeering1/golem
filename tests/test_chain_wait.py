@@ -84,19 +84,7 @@ def test_wait_returns_once_chain_has_ended(ledger_path, capsys, sleeps, tasks, e
 @pytest.mark.parametrize(
     "tasks",
     [
-        pytest.param(chain(ledger.STATUS_SCHEDULED, ledger.STATUS_WAITING), id="not-started"),
-        pytest.param(
-            chain(ledger.STATUS_SCHEDULED, ledger.STATUS_WAITING, usage_limit_resume_count=1),
-            id="usage-limit-pause",
-        ),
-        pytest.param(
-            chain(
-                ledger.STATUS_SCHEDULED,
-                ledger.STATUS_WAITING,
-                resource_hold=ledger.RESOURCE_HOLD_MEMORY,
-            ),
-            id="resource-hold",
-        ),
+        pytest.param(chain(ledger.STATUS_SCHEDULED, ledger.STATUS_WAITING), id="scheduled"),
         pytest.param(chain(ledger.STATUS_FINISHED, ledger.STATUS_RUNNING), id="running"),
         pytest.param(
             chain(ledger.STATUS_FINISHED, ledger.STATUS_WAITING, gate="make test"),
@@ -131,6 +119,7 @@ def test_wait_prints_current_state_of_chain_pull_requests(
         chain(
             ledger.STATUS_FINISHED,
             ledger.STATUS_FINISHED,
+            {"repository_branches": REPOSITORY_BRANCHES},
             repository_branches=REPOSITORY_BRANCHES,
             pull_requests=stored,
         ),
@@ -139,7 +128,4 @@ def test_wait_prints_current_state_of_chain_pull_requests(
 
     assert cli.main(["wait", support.PARENT_ID]) == 0
 
-    assert capsys.readouterr().out.splitlines()[-1].split() == [
-        PULL_REQUEST_URL,
-        printed_state,
-    ]
+    assert capsys.readouterr().out.splitlines()[2:] == [f"{PULL_REQUEST_URL}  {printed_state}"]

@@ -1,4 +1,3 @@
-import json
 import time
 
 from golem import chains, display, ledger
@@ -29,10 +28,10 @@ def current_pull_requests(chain_tasks: ledger.Tasks) -> list[ledger.PullRequest]
     found_by_branches: dict[str, list[ledger.PullRequest] | None] = {}
     pull_requests_by_url: dict[str, ledger.PullRequest] = {}
     for task in chain_tasks.values():
-        branches_key = json.dumps(task.get("repository_branches", []), sort_keys=True)
-        if branches_key not in found_by_branches:
-            found_by_branches[branches_key] = branch_pull_requests.task_pull_requests(task)
-        found_pull_requests = found_by_branches[branches_key]
+        task_branches_key = branch_pull_requests.branches_key(task)
+        if task_branches_key not in found_by_branches:
+            found_by_branches[task_branches_key] = branch_pull_requests.task_pull_requests(task)
+        found_pull_requests = found_by_branches[task_branches_key]
         if found_pull_requests is None:
             found_pull_requests = task.get("pull_requests", [])
         for pull_request in found_pull_requests:
