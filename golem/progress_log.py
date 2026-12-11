@@ -1,6 +1,5 @@
 import os
 import sys
-import time
 from contextlib import contextmanager, suppress
 from datetime import datetime
 from typing import TYPE_CHECKING, BinaryIO
@@ -9,11 +8,10 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Generator
     from pathlib import Path
 
-from golem import display, ledger
+from golem import display, file_changes, ledger
 from golem.backends import common
 
 AGENT_LOG_MAX_BYTES = 1024 * 1024
-WATCH_POLL_SECONDS = 0.2
 
 
 def progress_path(session_id: str) -> Path:
@@ -81,19 +79,22 @@ def print_new_progress(progress_file: BinaryIO) -> None:
 
 def follow_progress_until_stopped(task_id: str, path: Path, progress_file: BinaryIO) -> ledger.Task:
     try:
-        while True:
-            task = ledger.existing_task(ledger.load_tasks(), task_id)
-            print_new_progress(progress_file)
-            with suppress(FileNotFoundError):
-                while path.stat().st_ino != os.fstat(progress_file.fileno()).st_ino:
-                    print_new_progress(progress_file)
-                    rotated_file = progress_file
-                    progress_file = path.open("rb")
-                    rotated_file.close()
-                    print_new_progress(progress_file)
-            if task.get("status") != ledger.STATUS_RUNNING:
-                return task
-            time.sleep(WATCH_POLL_SECONDS)
+        with file_changes.directory_changes(ledger.state_directory(), path.parent) as changes:
+            file_changes.watch_writes(changes, progress_file.fileno())
+            while True:
+                task = ledger.existing_task(ledger.load_tasks(), task_id)
+                print_new_progress(progress_file)
+                with suppress(FileNotFoundError):
+                    while path.stat().st_ino != os.fstat(progress_file.fileno()).st_ino:
+                        print_new_progress(progress_file)
+                        rotated_file = progress_file
+                        progress_file = path.open("rb")
+                        file_changes.watch_writes(changes, progress_file.fileno())
+                        rotated_file.close()
+                        print_new_progress(progress_file)
+                if task.get("status") != ledger.STATUS_RUNNING:
+                    return task
+                file_changes.wait_for_change(changes)
     finally:
         progress_file.close()
 

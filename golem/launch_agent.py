@@ -4,13 +4,13 @@ import shutil
 import subprocess
 import sys
 import threading
-import time
 from datetime import UTC, datetime
 from pathlib import Path
 
 from golem import (
     chains,
     display,
+    file_changes,
     ledger,
     locks,
     notifications,
@@ -27,7 +27,7 @@ from golem.worktrees import branch_pull_requests, worktree_cleanup
 LAUNCH_AGENT_ERROR = "golem: the agent is not installed or is out of date; run golem agent install"
 LAUNCH_AGENT_LABEL = "com.github.bdeering1.golem"
 LAUNCH_AGENT_INTERVAL_SECONDS = 300
-LAUNCH_AGENT_POLL_SECONDS = 10
+LAUNCH_AGENT_CHECK_SECONDS = 30
 ABANDONED_TASK_REASON = "golem stopped before the task finished"
 
 
@@ -240,22 +240,35 @@ def agent_usage_window_entries(
         return []
 
 
+def refresh_chain_states_then_signal(refresh_done: threading.Event, done_writer: int) -> None:
+    try:
+        refresh_chain_states()
+    finally:
+        refresh_done.set()
+        os.close(done_writer)
+
+
 def run_launch_agent() -> int:
     window_environment = {**os.environ, **ledger.load_settings().get("agent_environment", {})}
     window_entries = agent_usage_window_entries(window_environment)
-    pull_request_refresh = threading.Thread(target=refresh_chain_states)
-    pull_request_refresh.start()
-    worktree_cleanup.auto_remove_worktrees()
-    processes = run_launch_agent_pass()
-    usage_windows.open_due_usage_windows(window_entries, window_environment, datetime.now(UTC))
-    while True:
-        if has_pending_tasks(ledger.load_tasks()):
-            time.sleep(LAUNCH_AGENT_POLL_SECONDS)
-        elif pull_request_refresh.is_alive():
-            # A wake while the agent still runs is dropped, so keep polling for queued tasks.
-            pull_request_refresh.join(LAUNCH_AGENT_POLL_SECONDS)
-        else:
-            return 0
-        processes = spawn.reap_finished_executors(processes)
-        processes.extend(run_launch_agent_pass())
+    refresh_done = threading.Event()
+    done_reader, done_writer = os.pipe()
+    with (
+        file_changes.directory_changes(ledger.state_directory()) as state_changes,
+        os.fdopen(done_reader, "rb") as refresh_done_file,
+    ):
+        file_changes.watch_once_readable(state_changes, refresh_done_file.fileno())
+        threading.Thread(
+            target=refresh_chain_states_then_signal, args=(refresh_done, done_writer)
+        ).start()
+        worktree_cleanup.auto_remove_worktrees()
+        processes = run_launch_agent_pass()
         usage_windows.open_due_usage_windows(window_entries, window_environment, datetime.now(UTC))
+        while has_pending_tasks(ledger.load_tasks()) or not refresh_done.is_set():
+            file_changes.wait_for_change(state_changes, LAUNCH_AGENT_CHECK_SECONDS)
+            processes = spawn.reap_finished_executors(processes)
+            processes.extend(run_launch_agent_pass())
+            usage_windows.open_due_usage_windows(
+                window_entries, window_environment, datetime.now(UTC)
+            )
+    return 0
