@@ -29,8 +29,7 @@ def watch_once_readable(changes: select.kqueue, descriptor: int) -> None:
 
 @contextmanager
 def directory_changes(*directories: Path) -> Generator[select.kqueue]:
-    # A directory reports a write when an entry in it is added, removed or renamed, which
-    # includes golem replacing a file by renaming a temporary file over it.
+    # golem replaces files by renaming a temporary file over them, so watch their folders.
     with ExitStack() as stack:
         changes = stack.enter_context(closing(select.kqueue()))
         for directory in directories:

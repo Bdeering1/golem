@@ -71,7 +71,6 @@ def watch_subprocess_output():
         [*spawn.golem_command(), "watch", support.TASK_ID], stdout=subprocess.PIPE, text=True
     ) as watch:
         assert watch.stdout is not None
-        # A watch that misses a wake would block the test forever, so stop it instead.
         stop_timer = threading.Timer(WATCH_TIMEOUT_SECONDS, watch.kill)
         stop_timer.start()
         try:
@@ -190,8 +189,7 @@ def test_watch_follows_progress_across_rotation(ledger_path, monkeypatch):
     with watch_subprocess_output() as watch_output_file:
         lines = [watch_output_file.readline()]
         with progress_log.progress_writer(task["session_id"]) as record_progress:
-            # Only "second" rotates the log, and the folder wake that rotation causes can cover
-            # at most one later line, so the rest show that the new log is watched.
+            # The rotation wakes the watch once, so the later lines prove the new log is watched.
             for text in texts:
                 record_progress(text)
                 lines.append(watch_output_file.readline())
