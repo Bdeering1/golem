@@ -560,6 +560,7 @@ def test_launch_agent_starts_task_queued_while_it_waits(
             )
         },
     )
+    launch_agent.run_launch_agent_pass()
     queued_at: list[float] = []
 
     def queue_task_during_refresh() -> None:
@@ -584,6 +585,8 @@ def test_launch_agent_starts_task_queued_while_it_waits(
 
 def test_launch_agent_exits_once_pull_requests_refresh(ledger_path, monkeypatch, agent_waiting):
     support.write_tasks(ledger_path, {})
+    # The first pass creates lock files, which would wake the agent regardless of the refresh.
+    launch_agent.run_launch_agent_pass()
     monkeypatch.setattr(launch_agent, "refresh_chain_states", agent_waiting.wait)
     started_at = time.monotonic()
 

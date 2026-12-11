@@ -182,13 +182,17 @@ def test_watch_takes_no_locks_and_leaves_ledger_unchanged(ledger_path):
 def test_watch_follows_progress_across_rotation(ledger_path, monkeypatch):
     support.write_task(ledger_path, ledger.STATUS_RUNNING)
     task = support.read_task(ledger_path)
-    write_progress(task["session_id"], "first\n")
-    monkeypatch.setattr(progress_log, "AGENT_LOG_MAX_BYTES", len("first\n"))
+    first_line = "first line, long enough to rotate the log\n"
+    write_progress(task["session_id"], first_line)
+    monkeypatch.setattr(progress_log, "AGENT_LOG_MAX_BYTES", len(first_line) - 1)
+    texts = ("second", "third", "fourth", "fifth")
 
     with watch_subprocess_output() as watch_output_file:
         lines = [watch_output_file.readline()]
         with progress_log.progress_writer(task["session_id"]) as record_progress:
-            for text in ("second", "third", "fourth"):
+            # Only "second" rotates the log, and the folder wake that rotation causes can cover
+            # at most one later line, so the rest show that the new log is watched.
+            for text in texts:
                 record_progress(text)
                 lines.append(watch_output_file.readline())
         ledger.save_tasks({support.TASK_ID: support.task_record(ledger.STATUS_FAILED)})
@@ -196,10 +200,8 @@ def test_watch_follows_progress_across_rotation(ledger_path, monkeypatch):
 
     assert progress_log.rotated_progress_path(task["session_id"]).exists()
     assert lines == [
-        "first\n",
-        "second\n",
-        "third\n",
-        "fourth\n",
+        first_line,
+        *(f"{text}\n" for text in texts),
         f"golem: task failed: {support.TASK_ID}\n",
     ]
 
