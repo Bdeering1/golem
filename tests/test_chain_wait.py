@@ -24,14 +24,18 @@ def chain(parent_status, child_status, child_fields=None, **parent_fields: objec
 
 
 @pytest.fixture
-def chain_finishes_later(ledger_path):
+def write_tasks_then_finish_chain(ledger_path):
     finish_timer = threading.Timer(
         FINISH_DELAY_SECONDS,
         ledger.save_json,
         (ledger_path, chain(ledger.STATUS_FINISHED, ledger.STATUS_FINISHED)),
     )
-    finish_timer.start()
-    yield
+
+    def write_tasks(tasks) -> None:
+        support.write_tasks(ledger_path, tasks)
+        finish_timer.start()
+
+    yield write_tasks
     finish_timer.cancel()
     finish_timer.join()
 
@@ -55,10 +59,8 @@ def chain_finishes_later(ledger_path):
         ),
     ],
 )
-def test_wait_returns_once_chain_has_ended(
-    ledger_path, capsys, chain_finishes_later, tasks, reasons
-):
-    support.write_tasks(ledger_path, tasks)
+def test_wait_returns_once_chain_has_ended(capsys, write_tasks_then_finish_chain, tasks, reasons):
+    write_tasks_then_finish_chain(tasks)
 
     assert cli.main(["wait", support.CHILD_ID]) == 1
 
@@ -77,8 +79,8 @@ def test_wait_returns_once_chain_has_ended(
         ),
     ],
 )
-def test_wait_keeps_waiting_while_a_task_will_run(ledger_path, capsys, chain_finishes_later, tasks):
-    support.write_tasks(ledger_path, tasks)
+def test_wait_keeps_waiting_while_a_task_will_run(capsys, write_tasks_then_finish_chain, tasks):
+    write_tasks_then_finish_chain(tasks)
 
     assert cli.main(["wait", support.LABEL]) == 0
 
