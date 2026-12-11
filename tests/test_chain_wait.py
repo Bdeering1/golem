@@ -34,13 +34,15 @@ def sleeps(monkeypatch, ledger_path):
 
 
 @pytest.mark.parametrize(
-    ("tasks", "exit_code", "reason"),
+    ("tasks", "exit_code", "reasons"),
     [
-        pytest.param(chain(ledger.STATUS_FINISHED, ledger.STATUS_FINISHED), 0, "", id="finished"),
+        pytest.param(
+            chain(ledger.STATUS_FINISHED, ledger.STATUS_FINISHED), 0, ["", ""], id="finished"
+        ),
         pytest.param(
             chain(ledger.STATUS_FAILED, ledger.STATUS_WAITING, result="agent crashed\ntrace"),
             1,
-            "agent crashed",
+            ["agent crashed", ""],
             id="failed-parent-strands-child",
         ),
         pytest.param(
@@ -50,10 +52,12 @@ def sleeps(monkeypatch, ledger_path):
                 gate_stop_reason=support.GATE_STOP_REASON,
             ),
             1,
-            support.GATE_STOP_REASON,
+            [support.GATE_STOP_REASON, ""],
             id="gate-stopped",
         ),
-        pytest.param(chain(ledger.STATUS_FINISHED, ledger.STATUS_CANCELLED), 1, "", id="cancelled"),
+        pytest.param(
+            chain(ledger.STATUS_FINISHED, ledger.STATUS_CANCELLED), 1, ["", ""], id="cancelled"
+        ),
         pytest.param(
             chain(
                 ledger.STATUS_FINISHED,
@@ -61,12 +65,12 @@ def sleeps(monkeypatch, ledger_path):
                 {"backend": ledger.BACKEND_T3, "gate_stop_reason": t3.WAITING_FOR_ANSWER_REASON},
             ),
             1,
-            t3.WAITING_FOR_ANSWER_REASON,
+            ["", t3.WAITING_FOR_ANSWER_REASON],
             id="t3-waiting-for-answer",
         ),
     ],
 )
-def test_wait_returns_once_chain_has_ended(ledger_path, capsys, sleeps, tasks, exit_code, reason):
+def test_wait_returns_once_chain_has_ended(ledger_path, capsys, sleeps, tasks, exit_code, reasons):
     support.write_tasks(ledger_path, tasks)
 
     assert cli.main(["wait", support.CHILD_ID]) == exit_code
@@ -74,7 +78,7 @@ def test_wait_returns_once_chain_has_ended(ledger_path, capsys, sleeps, tasks, e
     assert sleeps() == 0
     lines = capsys.readouterr().out.splitlines()
     assert [line.split()[0] for line in lines] == [support.PARENT_ID, support.CHILD_ID]
-    assert any(line.endswith(reason) for line in lines)
+    assert [" ".join(line.split(maxsplit=3)[3:]) for line in lines] == reasons
 
 
 @pytest.mark.parametrize(
@@ -109,7 +113,18 @@ def test_wait_keeps_waiting_while_a_task_will_run(ledger_path, capsys, sleeps, t
     assert capsys.readouterr().out.split()[2] == ledger.STATUS_FINISHED
 
 
-def test_wait_prints_current_state_of_chain_pull_requests(ledger_path, capsys, write_pull_requests):
+@pytest.mark.parametrize(
+    ("is_gh_available", "printed_state"),
+    [
+        pytest.param(True, ledger.PULL_REQUEST_STATE_MERGED, id="looked-up"),
+        pytest.param(False, ledger.PULL_REQUEST_STATE_OPEN, id="failed-lookup-uses-stored"),
+    ],
+)
+def test_wait_prints_current_state_of_chain_pull_requests(
+    ledger_path, capsys, write_pull_requests, monkeypatch, is_gh_available, printed_state
+):
+    if not is_gh_available:
+        monkeypatch.setenv("PATH", "/nonexistent")
     stored = [{"url": PULL_REQUEST_URL, "state": ledger.PULL_REQUEST_STATE_OPEN}]
     support.write_tasks(
         ledger_path,
@@ -126,5 +141,5 @@ def test_wait_prints_current_state_of_chain_pull_requests(ledger_path, capsys, w
 
     assert capsys.readouterr().out.splitlines()[-1].split() == [
         PULL_REQUEST_URL,
-        ledger.PULL_REQUEST_STATE_MERGED,
+        printed_state,
     ]

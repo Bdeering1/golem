@@ -26,14 +26,13 @@ def task_reason(task: ledger.Task) -> str:
 
 
 def current_pull_requests(chain_tasks: ledger.Tasks) -> list[ledger.PullRequest]:
+    found_by_branches: dict[str, list[ledger.PullRequest] | None] = {}
     pull_requests_by_url: dict[str, ledger.PullRequest] = {}
-    looked_up_branches: set[str] = set()
     for task in chain_tasks.values():
         branches_key = json.dumps(task.get("repository_branches", []), sort_keys=True)
-        if branches_key in looked_up_branches:
-            continue
-        looked_up_branches.add(branches_key)
-        found_pull_requests = branch_pull_requests.task_pull_requests(task)
+        if branches_key not in found_by_branches:
+            found_by_branches[branches_key] = branch_pull_requests.task_pull_requests(task)
+        found_pull_requests = found_by_branches[branches_key]
         if found_pull_requests is None:
             found_pull_requests = task.get("pull_requests", [])
         for pull_request in found_pull_requests:
@@ -41,13 +40,10 @@ def current_pull_requests(chain_tasks: ledger.Tasks) -> list[ledger.PullRequest]
     return list(pull_requests_by_url.values())
 
 
-def wait_for_chain(task_id: str) -> int:
-    try:
-        chain_tasks = ended_chain_tasks(task_id)
-    except KeyboardInterrupt:
-        return 130
+def print_ended_chain(task_id: str) -> int:
+    chain_tasks = ended_chain_tasks(task_id)
     task_rows = [
-        (chain_id, task.get("label", ""), task["status"], task_reason(task))
+        (chain_id, task.get("label") or "-", task["status"], task_reason(task))
         for chain_id, task in chain_tasks.items()
     ]
     pull_request_rows = [
@@ -61,3 +57,10 @@ def wait_for_chain(task_id: str) -> int:
             print(line)
     is_finished = all(task["status"] == ledger.STATUS_FINISHED for task in chain_tasks.values())
     return 0 if is_finished else 1
+
+
+def wait_for_chain(task_id: str) -> int:
+    try:
+        return print_ended_chain(task_id)
+    except KeyboardInterrupt:
+        return 130
