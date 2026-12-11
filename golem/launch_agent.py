@@ -179,9 +179,7 @@ def has_pending_tasks(tasks: ledger.Tasks) -> bool:
             and not is_waiting_for_t3_code(task, is_t3_code_running=is_t3_code_running)
         )
         or (
-            task["status"] == ledger.STATUS_WAITING
-            and (parent := tasks.get(task.get("after", ""))) is not None
-            and chains.can_start_dependents(parent)
+            chains.is_startable_dependent(tasks, task)
             and not chains.has_running_dependent(tasks, task.get("after", ""))
         )
         for task in tasks.values()

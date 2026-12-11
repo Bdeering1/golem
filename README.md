@@ -58,6 +58,7 @@ golem pickup fix-login
 | `golem board` | Shows all tasks on a live board |
 | `golem list` | Prints all tasks |
 | `golem watch` | Streams a running task's progress |
+| `golem wait` | Waits for a task's chain to end, then prints its tasks and PRs |
 | `golem show` | Prints a task's final result |
 | `golem pickup` | Opens a task's session |
 | `golem prune` | Deletes cancelled tasks and done chains |
