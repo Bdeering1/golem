@@ -199,7 +199,7 @@ impl Golem {
         let Some(executable) = &self.executable else {
             return Golem::missing_outcome();
         };
-        // Files, not pipes: an executor that golem starts inherits them and outlives it.
+        // Files, not pipes: an older installed golem lets its executor inherit them and outlive it.
         let output_path = scratch_output_path();
         let result = (|| {
             let output_file = std::fs::File::create(&output_path)?;

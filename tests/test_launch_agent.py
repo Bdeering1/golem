@@ -93,7 +93,7 @@ def test_launch_agent_pass_starts_due_tasks_and_fails_abandoned_ones(ledger_path
     )
     started_task_ids: list[str] = []
     monkeypatch.setattr(
-        spawn, "start_task_executor", lambda task_id, task, **_: started_task_ids.append(task_id)
+        spawn, "start_task_executor", lambda task_id, task: started_task_ids.append(task_id)
     )
 
     launch_agent.run_launch_agent_pass()
@@ -106,7 +106,7 @@ def test_launch_agent_pass_starts_due_tasks_and_fails_abandoned_ones(ledger_path
 
 def test_agent_log_copy_truncates_active_writer(monkeypatch):
     monkeypatch.setattr(progress_log, "AGENT_LOG_MAX_BYTES", 16)
-    log_path = launch_agent.agent_log_path()
+    log_path = ledger.agent_log_path()
     first_content = "first log content\n"
     second_content = "second log content\n"
 
@@ -131,7 +131,7 @@ def test_agent_log_copy_truncates_active_writer(monkeypatch):
 
 def test_agent_log_under_limit_is_untouched(monkeypatch):
     monkeypatch.setattr(progress_log, "AGENT_LOG_MAX_BYTES", 16)
-    log_path = launch_agent.agent_log_path()
+    log_path = ledger.agent_log_path()
     log_path.write_text("under limit", encoding="utf-8")
 
     launch_agent.run_launch_agent_pass()
@@ -377,7 +377,7 @@ def test_agent_recovers_interrupted_dependent_draining_in_ledger_order(
 def started_task_ids(monkeypatch):
     task_ids: list[str] = []
     monkeypatch.setattr(
-        spawn, "start_task_executor", lambda task_id, task, **_: task_ids.append(task_id)
+        spawn, "start_task_executor", lambda task_id, task: task_ids.append(task_id)
     )
     return task_ids
 
