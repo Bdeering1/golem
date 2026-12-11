@@ -255,9 +255,9 @@ def run_launch_agent() -> int:
     done_reader, done_writer = os.pipe()
     with (
         file_changes.directory_changes(ledger.state_directory()) as state_changes,
-        os.fdopen(done_reader, "rb"),
+        os.fdopen(done_reader, "rb") as refresh_done_file,
     ):
-        file_changes.watch_once_readable(state_changes, done_reader)
+        file_changes.watch_once_readable(state_changes, refresh_done_file.fileno())
         threading.Thread(
             target=refresh_chain_states_then_signal, args=(refresh_done, done_writer)
         ).start()

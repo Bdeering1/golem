@@ -188,14 +188,20 @@ def test_watch_follows_progress_across_rotation(ledger_path, monkeypatch):
     with watch_subprocess_output() as watch_output_file:
         lines = [watch_output_file.readline()]
         with progress_log.progress_writer(task["session_id"]) as record_progress:
-            for text in ("second", "third"):
+            for text in ("second", "third", "fourth"):
                 record_progress(text)
                 lines.append(watch_output_file.readline())
         ledger.save_tasks({support.TASK_ID: support.task_record(ledger.STATUS_FAILED)})
         lines.append(watch_output_file.read())
 
     assert progress_log.rotated_progress_path(task["session_id"]).exists()
-    assert lines == ["first\n", "second\n", "third\n", f"golem: task failed: {support.TASK_ID}\n"]
+    assert lines == [
+        "first\n",
+        "second\n",
+        "third\n",
+        "fourth\n",
+        f"golem: task failed: {support.TASK_ID}\n",
+    ]
 
 
 @pytest.mark.parametrize("backend", BACKENDS)

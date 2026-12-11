@@ -110,6 +110,18 @@ def test_failed_open_retries_until_cutoff_then_notifies_once(claude_opener, fake
     assert WINDOW_ERROR in notifications[0][-1]
 
 
+def test_changed_open_error_leaves_window_state_unchanged(claude_opener):
+    claude_opener.error = WINDOW_ERROR
+    open_windows(local_now(6, 1))
+    state_text = usage_windows.usage_window_state_path().read_text(encoding="utf-8")
+    claude_opener.error = f"{WINDOW_ERROR} again"
+
+    open_windows(local_now(6, 2))
+
+    assert claude_opener.open_count == 2
+    assert usage_windows.usage_window_state_path().read_text(encoding="utf-8") == state_text
+
+
 @pytest.mark.parametrize(
     ("arguments", "config_text", "expected_backend"),
     [

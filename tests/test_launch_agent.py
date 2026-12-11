@@ -29,7 +29,6 @@ from golem import (
     t3_code,
 )
 from golem.backends import claude
-from golem.worktrees import branch_pull_requests
 from tests import support
 
 LAUNCH_AGENT_ERROR_PATTERN = re.escape(launch_agent.LAUNCH_AGENT_ERROR)
@@ -38,8 +37,9 @@ THREAD_PRESENT_MARKER = "thread-present"
 THREAD_SHOW_ERROR_MARKER = "thread-show-error"
 UNREACHABLE_THREAD = "unreachable"
 FUTURE_ID = "future"
-QUEUE_DELAY_SECONDS = 0.5
-PROMPT_START_SECONDS = 5
+DUE_DELAY_SECONDS = 1
+PROMPT_SECONDS = 5
+STOP_SECONDS = 10
 
 
 @pytest.mark.parametrize(
@@ -517,32 +517,6 @@ def test_launch_agent_reaps_finished_executor_while_future_task_is_pending(
     assert processes[0].returncode is not None
 
 
-def test_launch_agent_starts_due_tasks_while_pull_requests_refresh(ledger_path, monkeypatch):
-    support.write_tasks(ledger_path, {})
-    task_started = threading.Event()
-    was_started_during_refresh: list[bool] = []
-    processes: list[subprocess.Popen[bytes]] = []
-
-    def refresh_while_task_is_queued() -> None:
-        with ledger.locked_tasks() as tasks:
-            tasks[support.TASK_ID] = support.task_record(ledger.STATUS_SCHEDULED)
-        was_started_during_refresh.append(task_started.wait(5))
-
-    def start_executor_that_finishes(task_id: str, _: ledger.Task) -> subprocess.Popen[bytes]:
-        with ledger.locked_tasks() as tasks:
-            tasks[task_id]["status"] = ledger.STATUS_FINISHED
-        task_started.set()
-        processes.append(subprocess.Popen([sys.executable, "-c", ""]))
-        return processes[0]
-
-    monkeypatch.setattr(branch_pull_requests, "refresh_pull_requests", refresh_while_task_is_queued)
-    monkeypatch.setattr(spawn, "start_task_executor", start_executor_that_finishes)
-
-    assert launch_agent.run_launch_agent() == 0
-    processes[0].wait()
-    assert was_started_during_refresh == [True]
-
-
 @pytest.fixture
 def finishing_executor_start_times(monkeypatch):
     start_times: dict[str, float] = {}
@@ -562,8 +536,21 @@ def finishing_executor_start_times(monkeypatch):
         process.wait()
 
 
+@pytest.fixture
+def agent_waiting(monkeypatch):
+    is_waiting = threading.Event()
+    wait_for_change = file_changes.wait_for_change
+
+    def signal_then_wait(changes: select.kqueue, timeout_seconds: float | None) -> None:
+        is_waiting.set()
+        wait_for_change(changes, timeout_seconds)
+
+    monkeypatch.setattr(file_changes, "wait_for_change", signal_then_wait)
+    return is_waiting
+
+
 def test_launch_agent_starts_task_queued_while_it_waits(
-    ledger_path, finishing_executor_start_times
+    ledger_path, monkeypatch, finishing_executor_start_times, agent_waiting
 ):
     support.write_tasks(
         ledger_path,
@@ -575,36 +562,48 @@ def test_launch_agent_starts_task_queued_while_it_waits(
     )
     queued_at: list[float] = []
 
-    def queue_task_then_cancel_future() -> None:
-        time.sleep(QUEUE_DELAY_SECONDS)
+    def queue_task_during_refresh() -> None:
+        agent_waiting.wait()
         with ledger.locked_tasks() as tasks:
             tasks[support.TASK_ID] = support.task_record(ledger.STATUS_SCHEDULED)
         queued_at.append(time.monotonic())
         support.wait_until(
             lambda: (
                 support.TASK_ID in finishing_executor_start_times
-                or time.monotonic() - queued_at[0] > PROMPT_START_SECONDS
+                or time.monotonic() - queued_at[0] > PROMPT_SECONDS
             )
         )
         scheduling.cancel_task(FUTURE_ID)
 
-    queuer = threading.Thread(target=queue_task_then_cancel_future)
-    queuer.start()
+    monkeypatch.setattr(launch_agent, "refresh_chain_states", queue_task_during_refresh)
 
     assert launch_agent.run_launch_agent() == 0
-    queuer.join()
     started_at = finishing_executor_start_times[support.TASK_ID]
-    assert started_at - queued_at[0] < PROMPT_START_SECONDS
+    assert started_at - queued_at[0] < PROMPT_SECONDS
+
+
+def test_launch_agent_exits_once_pull_requests_refresh(ledger_path, monkeypatch, agent_waiting):
+    support.write_tasks(ledger_path, {})
+    monkeypatch.setattr(launch_agent, "refresh_chain_states", agent_waiting.wait)
+    started_at = time.monotonic()
+
+    assert launch_agent.run_launch_agent() == 0
+    assert time.monotonic() - started_at < PROMPT_SECONDS
 
 
 def test_launch_agent_checks_for_due_tasks_without_a_file_change(
     ledger_path, monkeypatch, finishing_executor_start_times
 ):
     monkeypatch.setattr(launch_agent, "LAUNCH_AGENT_CHECK_SECONDS", 0.1)
-    due_at = datetime.now(UTC) + timedelta(seconds=QUEUE_DELAY_SECONDS)
+    due_at = datetime.now(UTC) + timedelta(seconds=DUE_DELAY_SECONDS)
     support.write_task(ledger_path, ledger.STATUS_SCHEDULED, due_at=due_at.isoformat())
-
-    assert launch_agent.run_launch_agent() == 0
+    # Cancelling writes the state folder, so an agent that never checks on its own still exits.
+    stop_timer = threading.Timer(STOP_SECONDS, scheduling.cancel_task, (support.TASK_ID,))
+    stop_timer.start()
+    try:
+        assert launch_agent.run_launch_agent() == 0
+    finally:
+        stop_timer.cancel()
     assert support.TASK_ID in finishing_executor_start_times
 
 
