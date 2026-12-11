@@ -1,6 +1,6 @@
 import time
 
-from golem import chains, display, ledger
+from golem import board, chains, display, ledger
 from golem.worktrees import branch_pull_requests
 
 WAIT_POLL_SECONDS = 5
@@ -62,4 +62,4 @@ def wait_for_chain(task_id: str) -> int:
     try:
         return print_ended_chain(task_id)
     except KeyboardInterrupt:
-        return 130
+        return board.INTERRUPTED_EXIT_STATUS

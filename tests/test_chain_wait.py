@@ -21,7 +21,7 @@ def chain(parent_status, child_status, child_fields=None, **parent_fields: objec
 
 
 @pytest.fixture
-def sleeps(monkeypatch, ledger_path):
+def finishing_sleeps(monkeypatch, ledger_path):
     sleep_count = 0
 
     def finish_chain(_seconds) -> None:
@@ -70,12 +70,14 @@ def sleeps(monkeypatch, ledger_path):
         ),
     ],
 )
-def test_wait_returns_once_chain_has_ended(ledger_path, capsys, sleeps, tasks, exit_code, reasons):
+def test_wait_returns_once_chain_has_ended(
+    ledger_path, capsys, finishing_sleeps, tasks, exit_code, reasons
+):
     support.write_tasks(ledger_path, tasks)
 
     assert cli.main(["wait", support.CHILD_ID]) == exit_code
 
-    assert sleeps() == 0
+    assert finishing_sleeps() == 0
     lines = capsys.readouterr().out.splitlines()
     assert [line.split()[0] for line in lines] == [support.PARENT_ID, support.CHILD_ID]
     assert [" ".join(line.split(maxsplit=3)[3:]) for line in lines] == reasons
@@ -92,12 +94,12 @@ def test_wait_returns_once_chain_has_ended(ledger_path, capsys, sleeps, tasks, e
         ),
     ],
 )
-def test_wait_keeps_waiting_while_a_task_will_run(ledger_path, capsys, sleeps, tasks):
+def test_wait_keeps_waiting_while_a_task_will_run(ledger_path, capsys, finishing_sleeps, tasks):
     support.write_tasks(ledger_path, tasks)
 
     assert cli.main(["wait", support.LABEL]) == 0
 
-    assert sleeps() == 1
+    assert finishing_sleeps() == 1
     assert capsys.readouterr().out.split()[2] == ledger.STATUS_FINISHED
 
 
