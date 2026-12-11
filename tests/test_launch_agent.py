@@ -266,7 +266,7 @@ def test_launch_agent_pass_leaves_running_executor_alone(
         ),
     ],
 )
-def test_launch_agent_keeps_running_while_a_task_can_still_run(tasks, is_pending):
+def test_has_pending_tasks(tasks, is_pending):
     assert launch_agent.has_pending_tasks(tasks) == is_pending
 
 
