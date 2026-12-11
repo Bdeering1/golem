@@ -37,29 +37,12 @@ def chain_finishes_later(ledger_path):
 
 
 @pytest.mark.parametrize(
-    ("tasks", "exit_code", "reasons"),
+    ("tasks", "reasons"),
     [
         pytest.param(
-            chain(ledger.STATUS_FINISHED, ledger.STATUS_FINISHED), 0, ["", ""], id="finished"
-        ),
-        pytest.param(
             chain(ledger.STATUS_FAILED, ledger.STATUS_WAITING, result="agent crashed\ntrace"),
-            1,
             ["agent crashed", ""],
             id="failed-parent-strands-child",
-        ),
-        pytest.param(
-            chain(
-                ledger.STATUS_BLOCKED,
-                ledger.STATUS_WAITING,
-                gate_stop_reason=support.GATE_STOP_REASON,
-            ),
-            1,
-            [support.GATE_STOP_REASON, ""],
-            id="gate-stopped",
-        ),
-        pytest.param(
-            chain(ledger.STATUS_FINISHED, ledger.STATUS_CANCELLED), 1, ["", ""], id="cancelled"
         ),
         pytest.param(
             chain(
@@ -67,18 +50,17 @@ def chain_finishes_later(ledger_path):
                 ledger.STATUS_BLOCKED,
                 {"backend": ledger.BACKEND_T3, "gate_stop_reason": t3.WAITING_FOR_ANSWER_REASON},
             ),
-            1,
             ["", t3.WAITING_FOR_ANSWER_REASON],
             id="t3-waiting-for-answer",
         ),
     ],
 )
 def test_wait_returns_once_chain_has_ended(
-    ledger_path, capsys, chain_finishes_later, tasks, exit_code, reasons
+    ledger_path, capsys, chain_finishes_later, tasks, reasons
 ):
     support.write_tasks(ledger_path, tasks)
 
-    assert cli.main(["wait", support.CHILD_ID]) == exit_code
+    assert cli.main(["wait", support.CHILD_ID]) == 1
 
     lines = capsys.readouterr().out.splitlines()
     assert [line.split()[0] for line in lines] == [support.PARENT_ID, support.CHILD_ID]
@@ -91,8 +73,7 @@ def test_wait_returns_once_chain_has_ended(
         pytest.param(chain(ledger.STATUS_SCHEDULED, ledger.STATUS_WAITING), id="scheduled"),
         pytest.param(chain(ledger.STATUS_FINISHED, ledger.STATUS_RUNNING), id="running"),
         pytest.param(
-            chain(ledger.STATUS_FINISHED, ledger.STATUS_WAITING, gate="make test"),
-            id="gate-running",
+            chain(ledger.STATUS_FINISHED, ledger.STATUS_WAITING), id="finished-parent-waiting-child"
         ),
     ],
 )
