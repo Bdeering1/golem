@@ -2,13 +2,21 @@ import os
 import shutil
 import subprocess
 import sys
-import time as time_module
 from datetime import datetime, time
 from pathlib import Path
 
 import pytest
 
-from golem import accounts, cli, launch_agent, ledger, scheduling, spawn, usage_windows
+from golem import (
+    accounts,
+    cli,
+    file_changes,
+    launch_agent,
+    ledger,
+    scheduling,
+    spawn,
+    usage_windows,
+)
 from golem.backends import claude
 from tests import support
 
@@ -193,17 +201,17 @@ def test_busy_agent_retries_failed_window_between_passes(ledger_path, monkeypatc
     write_current_minute_window_config()
     claude_opener.error = WINDOW_ERROR
     support.write_task(ledger_path, ledger.STATUS_SCHEDULED, due_at=support.RESET_TIME.isoformat())
-    sleep_count = 0
+    wait_count = 0
 
-    def succeed_then_cancel_while_sleeping(_: float) -> None:
-        nonlocal sleep_count
-        sleep_count += 1
-        if sleep_count == 2:
+    def succeed_then_cancel_while_waiting(_changes: object, _timeout_seconds: object) -> None:
+        nonlocal wait_count
+        wait_count += 1
+        if wait_count == 2:
             claude_opener.error = None
-        if sleep_count == 3:
+        if wait_count == 3:
             scheduling.cancel_task(support.TASK_ID)
 
-    monkeypatch.setattr(time_module, "sleep", succeed_then_cancel_while_sleeping)
+    monkeypatch.setattr(file_changes, "wait_for_change", succeed_then_cancel_while_waiting)
 
     assert launch_agent.run_launch_agent() == 0
 

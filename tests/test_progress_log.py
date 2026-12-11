@@ -1,17 +1,18 @@
 import contextlib
 import subprocess
-import time
+import threading
 from datetime import datetime
 from pathlib import Path
 
 import pytest
 
-from golem import cli, display, ledger, locks, progress_log, spawn
+from golem import cli, display, file_changes, ledger, locks, progress_log, spawn
 from golem.backends import claude, codex
 from tests import support
 
 WATCHED_COMMAND = "ls -la"
 BACKENDS = [ledger.BACKEND_CLAUDE, ledger.BACKEND_CODEX]
+WATCH_TIMEOUT_SECONDS = 10
 
 
 def write_agent_run_and_expected_progress(
@@ -70,7 +71,13 @@ def watch_subprocess_output():
         [*spawn.golem_command(), "watch", support.TASK_ID], stdout=subprocess.PIPE, text=True
     ) as watch:
         assert watch.stdout is not None
-        yield watch.stdout
+        # A watch that misses a wake would block the test forever, so stop it instead.
+        stop_timer = threading.Timer(WATCH_TIMEOUT_SECONDS, watch.kill)
+        stop_timer.start()
+        try:
+            yield watch.stdout
+        finally:
+            stop_timer.cancel()
     assert watch.returncode == 0
 
 
@@ -134,10 +141,10 @@ def test_watch_exits_130_on_interrupt(ledger_path, monkeypatch):
     support.write_task(ledger_path, ledger.STATUS_RUNNING)
     write_progress(support.read_task(ledger_path)["session_id"])
 
-    def interrupt(_seconds: float) -> None:
+    def interrupt(_changes: object) -> None:
         raise KeyboardInterrupt
 
-    monkeypatch.setattr(time, "sleep", interrupt)
+    monkeypatch.setattr(file_changes, "wait_for_change", interrupt)
 
     assert cli.main(["watch", support.TASK_ID]) == 130
 
@@ -156,6 +163,7 @@ def test_watch_takes_no_locks_and_leaves_ledger_unchanged(ledger_path):
             first_line = watch_output_file.readline()
             with path.open("a", encoding="utf-8") as progress_file:
                 progress_file.write("second\n")
+            second_line = watch_output_file.readline()
             ledger.save_tasks({support.TASK_ID: support.task_record(ledger.STATUS_FAILED)})
             ledger_text = ledger_path.read_text(encoding="utf-8")
             rest = watch_output_file.read()
@@ -163,7 +171,11 @@ def test_watch_takes_no_locks_and_leaves_ledger_unchanged(ledger_path):
         locks.release_run_lock(run_lock_file, task["session_id"])
         locks.release_lock(directory_lock_file)
 
-    assert first_line + rest == f"first\nsecond\ngolem: task failed: {support.TASK_ID}\n"
+    assert [first_line, second_line, rest] == [
+        "first\n",
+        "second\n",
+        f"golem: task failed: {support.TASK_ID}\n",
+    ]
     assert ledger_path.read_text(encoding="utf-8") == ledger_text
 
 
@@ -174,15 +186,16 @@ def test_watch_follows_progress_across_rotation(ledger_path, monkeypatch):
     monkeypatch.setattr(progress_log, "AGENT_LOG_MAX_BYTES", len("first\n"))
 
     with watch_subprocess_output() as watch_output_file:
-        first_line = watch_output_file.readline()
+        lines = [watch_output_file.readline()]
         with progress_log.progress_writer(task["session_id"]) as record_progress:
-            record_progress("second")
-            record_progress("third")
+            for text in ("second", "third"):
+                record_progress(text)
+                lines.append(watch_output_file.readline())
         ledger.save_tasks({support.TASK_ID: support.task_record(ledger.STATUS_FAILED)})
-        rest = watch_output_file.read()
+        lines.append(watch_output_file.read())
 
     assert progress_log.rotated_progress_path(task["session_id"]).exists()
-    assert first_line + rest == f"first\nsecond\nthird\ngolem: task failed: {support.TASK_ID}\n"
+    assert lines == ["first\n", "second\n", "third\n", f"golem: task failed: {support.TASK_ID}\n"]
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
