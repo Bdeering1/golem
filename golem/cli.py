@@ -16,6 +16,7 @@ from golem import (
     accounts,
     app_install,
     board,
+    chain_wait,
     config,
     delete,
     display,
@@ -369,6 +370,17 @@ def add_watch_command(add_parser: Callable[..., argparse.ArgumentParser]) -> Non
     )
 
 
+def add_wait_command(add_parser: Callable[..., argparse.ArgumentParser]) -> None:
+    wait_command = add_parser(
+        "wait", description="Wait for a task's chain to end, then print its tasks and PRs."
+    )
+    wait_command.add_argument("id")
+    set_command_handler(
+        wait_command,
+        lambda arguments: chain_wait.wait_for_chain(resolved_task_id_from_arguments(arguments)),
+    )
+
+
 def add_hook_command(add_parser: Callable[..., argparse.ArgumentParser]) -> None:
     hook_command = add_parser("_hook")
     hook_command.add_argument("event", choices=tuple(claude_hooks.HOOK_EVENT_ARGUMENTS.values()))
@@ -649,6 +661,7 @@ COMMAND_REGISTRARS = (
     add_continue_command,
     add_show_command,
     add_watch_command,
+    add_wait_command,
     add_cancel_command,
     add_retry_command,
     add_reschedule_command,

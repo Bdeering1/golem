@@ -56,6 +56,21 @@ def is_chain_finished(tasks: ledger.Tasks, chain_ids: set[str]) -> bool:
     return statuses == {ledger.STATUS_FINISHED}
 
 
+def is_task_pending(tasks: ledger.Tasks, task: ledger.Task) -> bool:
+    if task["status"] in {ledger.STATUS_RUNNING, ledger.STATUS_SCHEDULED}:
+        return True
+    parent = tasks.get(task.get("after", ""))
+    return (
+        task["status"] == ledger.STATUS_WAITING
+        and parent is not None
+        and can_start_dependents(parent)
+    )
+
+
+def has_chain_ended(tasks: ledger.Tasks, chain_ids: set[str]) -> bool:
+    return not any(is_task_pending(tasks, tasks[chain_id]) for chain_id in chain_ids)
+
+
 def is_dependent_reservable(tasks: ledger.Tasks, parent_id: str) -> bool:
     if parent_id not in tasks:
         raise SystemExit(f"golem: task not found: {parent_id}")
