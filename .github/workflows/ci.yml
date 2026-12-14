@@ -5,7 +5,7 @@ on:
 
 jobs:
   checks:
-    runs-on: macos-15-intel
+    runs-on: macos-15
     timeout-minutes: 10
     steps:
       - name: Checkout
