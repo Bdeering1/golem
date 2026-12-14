@@ -11,6 +11,7 @@ from golem import (
     chains,
     display,
     file_changes,
+    idle_cpus,
     ledger,
     locks,
     notifications,
@@ -262,10 +263,12 @@ def run_launch_agent() -> int:
             target=refresh_chain_states_then_signal, args=(refresh_done, done_writer)
         ).start()
         worktree_cleanup.auto_remove_worktrees()
+        cpu_window_start = idle_cpus.measure_idle_cpus(None)
         processes = run_launch_agent_pass()
         usage_windows.open_due_usage_windows(window_entries, window_environment, datetime.now(UTC))
         while has_pending_tasks(ledger.load_tasks()) or not refresh_done.is_set():
             file_changes.wait_for_change(state_changes, LAUNCH_AGENT_CHECK_SECONDS)
+            cpu_window_start = idle_cpus.measure_idle_cpus(cpu_window_start)
             processes = spawn.reap_finished_executors(processes)
             processes.extend(run_launch_agent_pass())
             usage_windows.open_due_usage_windows(
