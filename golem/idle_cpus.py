@@ -27,10 +27,10 @@ def idle_cpus_path() -> Path:
     return ledger.state_directory() / "measurements" / "idle_cpus.json"
 
 
-def save_idle_cpu_count(idle_cpu_count: float, measured_at: datetime) -> None:
+def save_idle_cpu_count(count: float, measured_at: datetime) -> None:
     path = idle_cpus_path()
     path.parent.mkdir(exist_ok=True)
-    ledger.save_json(path, {"idle_cpus": idle_cpu_count, "measured_at": measured_at.isoformat()})
+    ledger.save_json(path, {"idle_cpus": count, "measured_at": measured_at.isoformat()})
 
 
 def read_cpu_ticks() -> TickReading | None:

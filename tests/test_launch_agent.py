@@ -612,7 +612,7 @@ def test_launch_agent_checks_for_due_tasks_without_a_file_change(
     assert support.TASK_ID in finishing_executor_start_times
 
 
-def test_launch_agent_saves_idle_cpus_each_window(ledger_path, monkeypatch):
+def test_launch_agent_saves_idle_cpus_after_a_window(ledger_path, monkeypatch):
     due_at = datetime.now(UTC) + timedelta(hours=1)
     support.write_task(ledger_path, ledger.STATUS_SCHEDULED, due_at=due_at.isoformat())
     read_times = itertools.count(0, idle_cpus.WINDOW_SECONDS)
