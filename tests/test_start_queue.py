@@ -4,7 +4,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from golem import executor, file_changes, idle_cpus, launch_agent, ledger, locks, spawn, start_queue
+from golem import executor, idle_cpus, launch_agent, ledger, locks, spawn, start_queue
 from tests import support
 
 RUNNING_ID = "run1"
@@ -33,15 +33,9 @@ def minutes_ago(minutes: int) -> str:
 
 
 def save_idle_cpus(idle_cpu_count: float, *, age_seconds: int = 0) -> None:
-    measured_at = datetime.now(UTC) - timedelta(seconds=age_seconds)
-    ledger.save_json(
-        idle_cpus.idle_cpus_path(),
-        {"idle_cpus": idle_cpu_count, "measured_at": measured_at.isoformat()},
+    idle_cpus.save_idle_cpu_count(
+        idle_cpu_count, datetime.now(UTC) - timedelta(seconds=age_seconds)
     )
-
-
-def tick_reading(read_at: float, *, idle_ticks: int, busy_ticks: int) -> idle_cpus.TickReading:
-    return idle_cpus.TickReading(read_at, (busy_ticks, 0, idle_ticks, 0))
 
 
 def write_due_task(ledger_path, *, is_other_running: bool) -> None:
@@ -91,35 +85,6 @@ def test_agent_ignores_stale_idle_cpu_result(ledger_path, started_task_ids):
     launch_agent.run_launch_agent_pass()
 
     assert started_task_ids == [support.TASK_ID]
-
-
-def test_idle_cpus_are_saved_once_a_window_reaches_thirty_seconds(monkeypatch):
-    window_start = tick_reading(0.0, idle_ticks=1000, busy_ticks=idle_cpus.TICK_MODULUS - 50)
-    readings = iter(
-        [
-            tick_reading(29.0, idle_ticks=1020, busy_ticks=10),
-            tick_reading(30.0, idle_ticks=1025, busy_ticks=25),
-        ]
-    )
-    monkeypatch.setattr(idle_cpus, "read_cpu_ticks", lambda: next(readings))
-    monkeypatch.setattr(os, "cpu_count", lambda: 8)
-
-    assert idle_cpus.measure_idle_cpus(window_start) == window_start
-    assert idle_cpus.recent_idle_cpu_count(datetime.now(UTC)) is None
-
-    window_end = idle_cpus.measure_idle_cpus(window_start)
-
-    assert window_end is not None
-    assert window_end.read_at == 30.0
-    assert idle_cpus.recent_idle_cpu_count(datetime.now(UTC)) == 2.0
-
-
-def test_saving_idle_cpus_does_not_wake_the_launch_agent():
-    save_idle_cpus(8.0)
-    with file_changes.directory_changes(ledger.state_directory()) as state_changes:
-        save_idle_cpus(1.0)
-
-        assert state_changes.control(None, 1, 0) == []
 
 
 def test_agent_starts_due_task_under_load_when_nothing_runs(

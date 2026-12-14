@@ -1,4 +1,5 @@
 import fcntl
+import itertools
 import json
 import multiprocessing
 import os
@@ -19,6 +20,7 @@ from golem import (
     cli,
     executor,
     file_changes,
+    idle_cpus,
     launch_agent,
     ledger,
     locks,
@@ -608,6 +610,30 @@ def test_launch_agent_checks_for_due_tasks_without_a_file_change(
     finally:
         stop_timer.cancel()
     assert support.TASK_ID in finishing_executor_start_times
+
+
+def test_launch_agent_saves_idle_cpus_each_window(ledger_path, monkeypatch):
+    due_at = datetime.now(UTC) + timedelta(hours=1)
+    support.write_task(ledger_path, ledger.STATUS_SCHEDULED, due_at=due_at.isoformat())
+    read_times = itertools.count(0, idle_cpus.WINDOW_SECONDS)
+
+    def half_idle_reading() -> idle_cpus.TickReading:
+        read_at = next(read_times)
+        return support.tick_reading(read_at, idle_ticks=read_at, busy_ticks=read_at)
+
+    wait_for_change = file_changes.wait_for_change
+
+    def cancel_then_wait(changes: select.kqueue, timeout_seconds: float | None = None) -> None:
+        if ledger.load_tasks()[support.TASK_ID]["status"] == ledger.STATUS_SCHEDULED:
+            scheduling.cancel_task(support.TASK_ID)
+        wait_for_change(changes, timeout_seconds)
+
+    monkeypatch.setattr(idle_cpus, "read_cpu_ticks", half_idle_reading)
+    monkeypatch.setattr(os, "cpu_count", lambda: 8)
+    monkeypatch.setattr(file_changes, "wait_for_change", cancel_then_wait)
+
+    assert launch_agent.run_launch_agent() == 0
+    assert idle_cpus.recent_idle_cpu_count(datetime.now(UTC)) == 4.0
 
 
 def test_launch_agent_stores_pull_requests_of_finished_tasks(write_pull_requests, ledger_path):
