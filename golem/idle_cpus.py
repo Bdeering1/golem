@@ -16,6 +16,8 @@ CPU_STATE_IDLE = 2
 TICK_MODULUS = 2**32
 WINDOW_SECONDS = 30
 MAX_RESULT_AGE = timedelta(seconds=90)
+LIBSYSTEM = ctypes.CDLL(LIBSYSTEM_PATH)
+LIBSYSTEM.mach_host_self.restype = ctypes.c_uint
 
 
 class TickReading(NamedTuple):
@@ -34,17 +36,15 @@ def save_idle_cpu_count(count: float, measured_at: datetime) -> None:
 
 
 def read_cpu_ticks() -> TickReading | None:
-    libsystem = ctypes.CDLL(LIBSYSTEM_PATH)
-    libsystem.mach_host_self.restype = ctypes.c_uint
     host = ctypes.c_uint()
-    host.value = libsystem.mach_host_self()
+    host.value = LIBSYSTEM.mach_host_self()
     ticks = (ctypes.c_uint * CPU_STATE_COUNT)()
     tick_count = ctypes.c_uint(CPU_STATE_COUNT)
     result = ctypes.c_int()
-    result.value = libsystem.host_statistics(
+    result.value = LIBSYSTEM.host_statistics(
         host, HOST_CPU_LOAD_INFO, ticks, ctypes.byref(tick_count)
     )
-    libsystem.mach_port_deallocate(ctypes.c_uint.in_dll(libsystem, "mach_task_self_"), host)
+    LIBSYSTEM.mach_port_deallocate(ctypes.c_uint.in_dll(LIBSYSTEM, "mach_task_self_"), host)
     if result.value != 0:
         return None
     return TickReading(time.monotonic(), tuple(ticks))
@@ -84,7 +84,7 @@ def recent_idle_cpu_count(now: datetime) -> float | None:
     if not isinstance(saved_count, int | float) or not isinstance(measured_at, str):
         return None
     try:
-        is_stale = now - datetime.fromisoformat(measured_at) > MAX_RESULT_AGE
+        is_stale = abs(now - datetime.fromisoformat(measured_at)) > MAX_RESULT_AGE
     except ValueError:
         return None
     return None if is_stale else saved_count

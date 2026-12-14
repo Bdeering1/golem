@@ -78,8 +78,9 @@ def test_agent_holds_due_task_while_another_runs_under_load(
 
 
 @pytest.mark.usefixtures("running_task_lock")
-def test_agent_ignores_stale_idle_cpu_result(ledger_path, started_task_ids):
-    save_idle_cpus(0.0, age_seconds=91)
+@pytest.mark.parametrize("age_seconds", [91, -91])
+def test_agent_ignores_stale_idle_cpu_result(ledger_path, started_task_ids, age_seconds):
+    save_idle_cpus(0.0, age_seconds=age_seconds)
     write_due_task(ledger_path, is_other_running=True)
 
     launch_agent.run_launch_agent_pass()
