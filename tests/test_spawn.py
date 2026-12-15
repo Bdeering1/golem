@@ -80,6 +80,7 @@ def test_starting_an_executor_does_not_hold_the_callers_output(
             os.read(output, 1)
         except BlockingIOError:
             held_outputs.append(output)
+        os.close(output)
     hold_path.unlink()
     support.wait_until(
         lambda: (
