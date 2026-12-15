@@ -205,6 +205,8 @@ def open_due_usage_windows(
                 records[key] = {"date": occurrence_date, "is_settled": True}
                 continue
             print(f"golem: could not open {label}: {error}", file=sys.stderr)
-            records[key] = {"date": occurrence_date, "is_settled": False, "error": error}
+            # Rewriting the record for a new error text would wake the launch agent to retry at once.
+            if record is None:
+                records[key] = {"date": occurrence_date, "is_settled": False, "error": error}
     if json.dumps(records) != original_records_text:
         ledger.save_json(state_path, records)

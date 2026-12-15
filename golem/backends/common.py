@@ -64,7 +64,7 @@ def is_usage_limit_resume(task: ledger.Task) -> bool:
 def record_session_field(
     task_id: str,
     session_id: str,
-    name: Literal["thread_id", "t3_code_thread_id", "native_session_id"],
+    name: Literal["thread_id", "t3_code_thread_id", "native_session_id", "model"],
     value: str,
 ) -> None:
     with ledger.locked_tasks() as tasks:
@@ -123,6 +123,7 @@ class RunOutcome:
     working_directory: str | None = None
     reset_time: datetime | None = None
     stop_reason: str | None = None
+    is_watch_lost: bool = False
 
 
 class UsageBackend(Protocol):

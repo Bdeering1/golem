@@ -201,14 +201,19 @@ def remove_worktree_resource(
         )
 
 
-def list_worktrees() -> int:
-    tasks = ledger.load_tasks()
-    worktrees = ledger.load_worktrees()
+def known_worktree_paths(tasks: ledger.Tasks, worktrees: ledger.Worktrees) -> set[str]:
     worktree_paths = set(worktrees)
     for task in tasks.values():
         recorded = task_directories.recorded_worktree(tasks, task)
         if recorded is not None:
             worktree_paths.add(git.resolved_path(recorded[0]))
+    return worktree_paths
+
+
+def list_worktrees() -> int:
+    tasks = ledger.load_tasks()
+    worktrees = ledger.load_worktrees()
+    worktree_paths = known_worktree_paths(tasks, worktrees)
     if not worktree_paths:
         print("golem: no worktrees")
         return 0

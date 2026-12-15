@@ -144,3 +144,14 @@ def test_labelled_task_session_name_includes_label(
     assert cli.main(["_execute", support.TASK_ID, task["session_id"]]) == 0
     arguments = support.logged_claude_args(fake_commands)
     assert arguments[arguments.index("--name") + 1] == f"{support.TASK_ID} {support.LABEL}"
+
+
+def test_run_records_the_model_claude_reports(installed_launch_agent, fake_commands, ledger_path):
+    init_event = {"type": "system", "subtype": "init", "model": "claude-haiku-5-5"}
+    result_event = {"type": "result", "result": support.CLAUDE_RESULT, "is_error": False}
+    support.write_claude_events(fake_commands, [init_event, result_event])
+    cli.main(["run", support.PROMPT, "--now", "--", "--model", "haiku"])
+    task = support.read_task(ledger_path)
+
+    assert cli.main(["_execute", support.TASK_ID, task["session_id"]]) == 0
+    assert support.read_task(ledger_path)["model"] == "claude-haiku-5-5"

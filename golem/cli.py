@@ -14,7 +14,9 @@ if TYPE_CHECKING:
 
 from golem import (
     accounts,
+    app_install,
     board,
+    chain_wait,
     config,
     delete,
     display,
@@ -27,6 +29,7 @@ from golem import (
     review,
     scheduling,
     task_lookup,
+    uninstall,
     usage_windows,
 )
 from golem.backends import claude_hooks, common, registry
@@ -314,6 +317,12 @@ def add_account_commands(add_parser: Callable[..., argparse.ArgumentParser]) -> 
     set_command_handler(remove_account_command, remove_account_from_arguments)
 
 
+def add_app_commands(add_parser: Callable[..., argparse.ArgumentParser]) -> None:
+    app_command = add_parser("app")
+    app_commands = app_command.add_subparsers(dest="app_command", required=True)
+    set_command_handler(app_commands.add_parser("install"), lambda _: app_install.install_app())
+
+
 def add_prune_command(add_parser: Callable[..., argparse.ArgumentParser]) -> None:
     prune_command = add_parser(
         "prune",
@@ -358,6 +367,17 @@ def add_watch_command(add_parser: Callable[..., argparse.ArgumentParser]) -> Non
     set_command_handler(
         watch_command,
         lambda arguments: progress_log.watch_task(resolved_task_id_from_arguments(arguments)),
+    )
+
+
+def add_wait_command(add_parser: Callable[..., argparse.ArgumentParser]) -> None:
+    wait_command = add_parser(
+        "wait", description="Wait for a task's chain to end, then print its tasks and PRs."
+    )
+    wait_command.add_argument("id")
+    set_command_handler(
+        wait_command,
+        lambda arguments: chain_wait.wait_for_chain(resolved_task_id_from_arguments(arguments)),
     )
 
 
@@ -601,6 +621,23 @@ def add_agent_command(add_parser: Callable[..., argparse.ArgumentParser]) -> Non
     )
 
 
+def add_uninstall_command(add_parser: Callable[..., argparse.ArgumentParser]) -> None:
+    uninstall_command = add_parser(
+        "uninstall",
+        description=(
+            "Remove the launch agent, the golem app and golem. Keeps golem's config, state and "
+            "worktrees. Asks first if tasks haven't finished."
+        ),
+    )
+    uninstall_command.add_argument(
+        "--yes", action="store_true", help="uninstall without asking about unfinished tasks"
+    )
+    set_command_handler(
+        uninstall_command,
+        lambda arguments: uninstall.uninstall(is_confirmed=arguments.yes),
+    )
+
+
 def add_launch_agent_command(add_parser: Callable[..., argparse.ArgumentParser]) -> None:
     set_command_handler(add_parser("_agent"), lambda _: launch_agent.run_launch_agent())
 
@@ -624,6 +661,7 @@ COMMAND_REGISTRARS = (
     add_continue_command,
     add_show_command,
     add_watch_command,
+    add_wait_command,
     add_cancel_command,
     add_retry_command,
     add_reschedule_command,
@@ -635,7 +673,9 @@ COMMAND_REGISTRARS = (
     add_worktree_commands,
     add_window_commands,
     add_account_commands,
+    add_app_commands,
     add_agent_command,
+    add_uninstall_command,
     add_launch_agent_command,
     add_execute_command,
     add_hook_command,

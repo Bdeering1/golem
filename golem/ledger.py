@@ -54,6 +54,9 @@ THREAD_STATE_DELETED: ThreadState = "deleted"
 ThreadSettle = Literal["pending", "done"]
 THREAD_SETTLE_PENDING: ThreadSettle = "pending"
 THREAD_SETTLE_DONE: ThreadSettle = "done"
+ResourceHold = Literal["memory", "cpu"]
+RESOURCE_HOLD_MEMORY: ResourceHold = "memory"
+RESOURCE_HOLD_CPU: ResourceHold = "cpu"
 PullRequestState = Literal["open", "merged", "closed"]
 PULL_REQUEST_STATES: tuple[PullRequestState, ...] = get_args(PullRequestState)
 PULL_REQUEST_STATE_OPEN: PullRequestState = "open"
@@ -89,6 +92,7 @@ class Task(TypedDict):
     t3_code_thread_state: NotRequired[ThreadState]
     t3_code_thread_settle: NotRequired[ThreadSettle]
     native_session_id: NotRequired[str]
+    model: NotRequired[str]
     result: NotRequired[str]
     returncode: NotRequired[int]
     usage_limit_resume_count: NotRequired[int]
@@ -111,6 +115,7 @@ class Task(TypedDict):
     account: NotRequired[int]
     agent_pid: NotRequired[int]
     command_process_group: NotRequired[int]
+    resource_hold: NotRequired[ResourceHold]
 
 
 class WorktreeResource(TypedDict):
@@ -349,6 +354,13 @@ def has_started(task: Task) -> bool:
     if task.get("status") == STATUS_CANCELLED:
         return "started_at" in task
     return task.get("status") not in NOT_STARTED_STATUSES
+
+
+def is_session_running(tasks: Tasks, task_id: str, session_id: str) -> bool:
+    task = tasks.get(task_id)
+    return (
+        task is not None and task["session_id"] == session_id and task["status"] == STATUS_RUNNING
+    )
 
 
 def is_cancellable(task: Task) -> bool:

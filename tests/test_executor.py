@@ -368,7 +368,7 @@ def test_executor_death_keeps_task_running_until_claude_exits(
         launch_agent.run_launch_agent_pass()
         assert support.read_task(ledger_path)["status"] == ledger.STATUS_FAILED
         assert [call[-2:] for call in support.logged_osascript_calls(fake_commands)] == [
-            [f"golem: {support.TASK_ID} failed", support.PROMPT]
+            [f"golem: {support.TASK_ID} failed", launch_agent.ABANDONED_TASK_REASON]
         ]
     finally:
         hold_path.unlink(missing_ok=True)

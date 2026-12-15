@@ -8,7 +8,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
-from golem import board, cli, config, ledger, picker, spawn
+from golem import board, cli, config, idle_cpus, ledger, picker, spawn
 from golem.backends import claude
 from golem.worktrees import git, task_directories
 
@@ -344,3 +344,7 @@ def status_text(email: str, org_id: str, org_name: str) -> str:
 
 def auth_calls(fake_commands):
     return fake_commands["claude-auth"].read_text(encoding="utf-8").splitlines()
+
+
+def tick_reading(read_at: float, *, idle_ticks: int, busy_ticks: int) -> idle_cpus.TickReading:
+    return idle_cpus.TickReading(read_at, (busy_ticks, 0, idle_ticks, 0))

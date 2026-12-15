@@ -17,6 +17,7 @@ from golem import (
     progress_log,
     review,
     scheduling,
+    start_queue,
     task_setup,
     thread_settling,
 )
@@ -128,11 +129,13 @@ def claim_task(
         and datetime.fromisoformat(due_at) > datetime.now(UTC)
     ):
         return None
+    if start_queue.is_start_held(tasks, task_id, datetime.now(UTC)):
+        return None
     run_lock_file = locks.acquire_run_lock(session_id)
     if run_lock_file is None:
         return None
     recorded = task_directories.recorded_worktree(tasks, task)
-    worktree, is_worktree_pending = task_directories.resolved_worktree(tasks, task)
+    worktree, is_worktree_pending, lock_directory = task_directories.claim_directories(tasks, task)
     if missing_worktree := task_directories.worktree_missing_message(
         worktree, worktrees, is_worktree_pending=is_worktree_pending
     ):
@@ -144,9 +147,7 @@ def claim_task(
         failed_claims.append((task_id, task.copy()))
         locks.release_run_lock(run_lock_file, session_id)
         return None
-    directory_lock_file = locks.acquire_lock(
-        locks.directory_lock_path(ledger.directory_to_lock(task, worktree))
-    )
+    directory_lock_file = locks.acquire_lock(locks.directory_lock_path(lock_directory))
     if directory_lock_file is None:
         locks.release_run_lock(run_lock_file, session_id)
         return None
@@ -173,6 +174,8 @@ def claim_task(
     progress_log.progress_path(session_id).parent.mkdir(parents=True, exist_ok=True)
     progress_log.progress_path(session_id).touch()
     task["status"] = ledger.STATUS_RUNNING
+    task.pop("resource_hold", None)
+    start_queue.record_start()
     if not common.is_usage_limit_resume(task):
         task["started_at"] = datetime.now(UTC).isoformat()
     return task.copy(), run_lock_file, directory_lock_file
@@ -212,6 +215,9 @@ def claim_next_dependent(
 def drain_dependents(task_id: str, session_id: str) -> None:
     while next_dependent := claim_next_dependent(task_id, session_id):
         execute_claimed_task(*next_dependent)
+        dependent_id, dependent, *_ = next_dependent
+        if ledger.is_session_running(ledger.load_tasks(), dependent_id, dependent["session_id"]):
+            break
     review.auto_pickup_task(task_id)
     drained_task = ledger.load_tasks().get(task_id)
     if drained_task is not None:
@@ -227,6 +233,14 @@ def execute_task(task_id: str, task: ledger.Task, lock_file_descriptors: tuple[i
     if outcome.working_directory is not None and outcome.working_directory != task["cwd"]:
         record_worktree(task_id, outcome.working_directory)
     clear_recorded_worktree_pending(task_id)
+    return record_outcome_unless_watch_lost(task_id, task, outcome)
+
+
+def record_outcome_unless_watch_lost(
+    task_id: str, task: ledger.Task, outcome: common.RunOutcome
+) -> int:
+    if outcome.is_watch_lost:
+        return outcome.returncode
     return record_outcome(task_id, task, outcome)
 
 
@@ -272,7 +286,7 @@ def follow_answered_questions(
         if is_question_new:
             review.auto_pickup_task(task_id)
         outcome = t3.watch_waiting_thread(task_id, tasks[task_id])
-        if outcome is None:
+        if outcome is None or outcome.is_watch_lost:
             return returncode
         returncode = record_outcome(task_id, tasks[task_id], outcome)
         is_question_new = True
@@ -306,6 +320,8 @@ def execute_claimed_task(
                 returncode = follow_answered_questions(
                     task_id, task["session_id"], returncode, is_question_new=True
                 )
+                if ledger.is_session_running(ledger.load_tasks(), task_id, task["session_id"]):
+                    return returncode
                 gates.run_pending_gate(task_id)
         finally:
             locks.release_lock(directory_lock_file)
@@ -340,25 +356,38 @@ def drain_succeeded_task(task_id: str, session_id: str) -> None:
         locks.release_run_lock(run_lock_file, session_id)
 
 
-def resume_waiting_task(task_id: str, session_id: str) -> int:
+def resume_t3_task(task_id: str, session_id: str) -> int:
     with ledger.locked_tasks():
         run_lock_file = locks.acquire_run_lock(session_id)
     if run_lock_file is None:
         return 0
     try:
         tasks = ledger.load_tasks()
-        if not t3.is_session_waiting_for_answer(tasks, task_id, session_id):
+        is_waiting_for_answer = t3.is_session_waiting_for_answer(tasks, task_id, session_id)
+        if not is_waiting_for_answer and not t3.is_session_watch_resumable(
+            tasks, task_id, session_id
+        ):
             return 0
         directory_lock_file = locks.acquire_task_directory_lock(tasks[task_id])
         if directory_lock_file is None:
             return 0
         try:
-            returncode = follow_answered_questions(task_id, session_id, 0, is_question_new=False)
+            returncode = 0
+            if not is_waiting_for_answer:
+                outcome = t3.watch_running_thread(task_id, tasks[task_id])
+                if outcome is not None:
+                    returncode = record_outcome_unless_watch_lost(task_id, tasks[task_id], outcome)
+            returncode = follow_answered_questions(
+                task_id, session_id, returncode, is_question_new=not is_waiting_for_answer
+            )
+            tasks = ledger.load_tasks()
+            if ledger.is_session_running(tasks, task_id, session_id) or (
+                t3.is_session_waiting_for_answer(tasks, task_id, session_id)
+            ):
+                return returncode
             gates.run_pending_gate(task_id)
         finally:
             locks.release_lock(directory_lock_file)
-        if t3.is_session_waiting_for_answer(ledger.load_tasks(), task_id, session_id):
-            return returncode
         settle_and_drain_dependents(task_id, session_id)
         return returncode
     finally:
@@ -367,8 +396,10 @@ def resume_waiting_task(task_id: str, session_id: str) -> int:
 
 def execute_or_drain_task(task_id: str, session_id: str) -> int:
     tasks = ledger.load_tasks()
-    if t3.is_session_waiting_for_answer(tasks, task_id, session_id):
-        return resume_waiting_task(task_id, session_id)
+    if t3.is_session_waiting_for_answer(
+        tasks, task_id, session_id
+    ) or t3.is_session_watch_resumable(tasks, task_id, session_id):
+        return resume_t3_task(task_id, session_id)
     task = tasks.get(task_id)
     if (
         task is None

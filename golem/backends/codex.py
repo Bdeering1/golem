@@ -147,6 +147,8 @@ def codex_command(task: ledger.Task) -> tuple[list[str], str]:
 
 @dataclass
 class CodexEventState:
+    thread_id: str | None = None
+    model: str | None = None
     last_agent_message: str | None = None
     failed_message: str | None = None
     last_error_message: str | None = None
@@ -176,21 +178,52 @@ def codex_item_progress(item: dict[str, object]) -> str | None:
     return None
 
 
+def rollout_model(rollout_paths: list[Path]) -> str | None:
+    latest_model = None
+    for path in sorted(rollout_paths):
+        try:
+            lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            continue
+        for line in (line for line in lines if "turn_context" in line):
+            with suppress(json.JSONDecodeError):
+                entry = ledger.json_object(ledger.parse_json(line)) or {}
+                payload = ledger.json_object(entry.get("payload")) or {}
+                model = payload.get("model")
+                if entry.get("type") == "turn_context" and isinstance(model, str):
+                    latest_model = model
+    return latest_model
+
+
+def record_rollout_model(
+    task_id: str, task: ledger.Task, thread_id: str, state: CodexEventState
+) -> None:
+    model = rollout_model(session_transcript_paths(task, thread_id))
+    if model is not None and model != state.model:
+        common.record_session_field(task_id, task["session_id"], "model", model)
+        state.model = model
+
+
 def update_codex_event_state(
     event: dict[str, object],
     task_id: str,
-    session_id: str,
+    task: ledger.Task,
     state: CodexEventState,
     record_progress: Callable[[str], None],
     start_thread_naming: Callable[[str], None] | None,
 ) -> None:
+    session_id = task["session_id"]
     event_type = event.get("type")
     if event_type == "thread.started":
         thread_id = event.get("thread_id")
         if isinstance(thread_id, str):
+            state.thread_id = thread_id
             common.record_session_field(task_id, session_id, "thread_id", thread_id)
             if start_thread_naming is not None:
                 start_thread_naming(thread_id)
+        return
+    if event_type in {"turn.started", "turn.completed"} and state.thread_id is not None:
+        record_rollout_model(task_id, task, state.thread_id, state)
         return
     if event_type == "item.completed":
         item = event.get("item")
@@ -215,11 +248,11 @@ def update_codex_event_state(
 def read_codex_events(
     process: subprocess.Popen[str],
     task_id: str,
-    session_id: str,
+    task: ledger.Task,
     record_progress: Callable[[str], None],
     start_thread_naming: Callable[[str], None] | None,
 ) -> CodexEventState:
-    state = CodexEventState()
+    state = CodexEventState(thread_id=conversation_id(task), model=task.get("model"))
     output = cast("io.TextIOWrapper", process.stdout)
     try:
         for line in output:
@@ -231,7 +264,7 @@ def read_codex_events(
                 update_codex_event_state(
                     cast("dict[str, object]", event),
                     task_id,
-                    session_id,
+                    task,
                     state,
                     record_progress,
                     start_thread_naming,
@@ -290,7 +323,7 @@ def run_codex(
                 event_state = read_codex_events(
                     process,
                     task_id,
-                    session_id,
+                    task,
                     record_progress,
                     None if is_resume else start_thread_naming,
                 )

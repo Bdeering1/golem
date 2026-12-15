@@ -140,6 +140,11 @@ def resolved_worktree(tasks: ledger.Tasks, task: ledger.Task) -> tuple[str | Non
     return str(Path(common_directory).parent / ".claude" / "worktrees" / directory_name), True
 
 
+def claim_directories(tasks: ledger.Tasks, task: ledger.Task) -> tuple[str | None, bool, str]:
+    worktree, is_worktree_pending = resolved_worktree(tasks, task)
+    return worktree, is_worktree_pending, ledger.directory_to_lock(task, worktree)
+
+
 def worktree_missing_message(
     worktree: str | None,
     worktrees: ledger.Worktrees,

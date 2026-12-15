@@ -7,7 +7,7 @@ import pytest
 PACKAGE_ROOT = Path(__file__).parent.parent / "golem"
 CAST_COUNTS = {
     "golem.accounts": 4,
-    "golem.backends.claude": 11,
+    "golem.backends.claude": 10,
     "golem.backends.claude_hooks": 8,
     "golem.backends.codex": 20,
     "golem.backends.t3": 12,

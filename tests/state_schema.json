@@ -90,6 +90,10 @@
           "str",
           false
         ],
+        "model": [
+          "str",
+          false
+        ],
         "result": [
           "str",
           false
@@ -205,6 +209,14 @@
         ],
         "command_process_group": [
           "int",
+          false
+        ],
+        "resource_hold": [
+          [
+            "Literal",
+            "memory",
+            "cpu"
+          ],
           false
         ]
       }

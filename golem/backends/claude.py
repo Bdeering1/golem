@@ -95,6 +95,14 @@ def claude_event_progress(event: object) -> list[str]:
     return progress
 
 
+def claude_init_model(event: object) -> str | None:
+    fields = ledger.json_object(event)
+    if fields is None or (fields.get("type"), fields.get("subtype")) != ("system", "init"):
+        return None
+    model = fields.get("model")
+    return model if isinstance(model, str) else None
+
+
 def run_claude(
     task_id: str, task: ledger.Task, lock_file_descriptors: tuple[int, ...]
 ) -> tuple[int, str, str]:
@@ -150,8 +158,11 @@ def run_claude(
                 for line in output:
                     stdout_lines.append(line)
                     with suppress(json.JSONDecodeError):
-                        for progress in claude_event_progress(cast("object", json.loads(line))):
+                        event = ledger.parse_json(line)
+                        for progress in claude_event_progress(event):
                             record_progress(progress)
+                        if model := claude_init_model(event):
+                            common.record_session_field(task_id, session_id, "model", model)
                 returncode = claude_process.wait()
             except BaseException:
                 claude_process.kill()
