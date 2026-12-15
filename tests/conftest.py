@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from golem import app_install, cli, ledger, migrations, t3_code
+from golem import app_install, cli, idle_cpus, ledger, migrations, t3_code
 from golem.clients import codex_app
 from tests import support, t3_support
 
@@ -219,8 +219,6 @@ fi
         "sysctl": """#!/bin/sh
 case "$2" in
     kern.memorystatus_level) echo "${GOLEM_FREE_MEMORY_PERCENT:-50}" ;;
-    hw.physicalcpu) echo 8 ;;
-    vm.loadavg) echo "{ ${GOLEM_LOAD_AVERAGE:-0.00} 0.00 0.00 }" ;;
 esac
 """,
     }.items():
@@ -228,6 +226,11 @@ esac
         path.write_text(script, encoding="utf-8")
         path.chmod(0o755)
     return command_path
+
+
+@pytest.fixture(autouse=True)
+def no_cpu_ticks(monkeypatch):
+    monkeypatch.setattr(idle_cpus, "read_cpu_ticks", lambda: None)
 
 
 @pytest.fixture(autouse=True)

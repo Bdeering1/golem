@@ -4,7 +4,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from golem import executor, launch_agent, ledger, locks, spawn, start_queue
+from golem import executor, idle_cpus, launch_agent, ledger, locks, spawn, start_queue
 from tests import support
 
 RUNNING_ID = "run1"
@@ -32,6 +32,12 @@ def minutes_ago(minutes: int) -> str:
     return (datetime.now(UTC) - timedelta(minutes=minutes)).isoformat()
 
 
+def save_idle_cpus(idle_cpu_count: float, *, age_seconds: int = 0) -> None:
+    idle_cpus.save_idle_cpu_count(
+        idle_cpu_count, datetime.now(UTC) - timedelta(seconds=age_seconds)
+    )
+
+
 def write_due_task(ledger_path, *, is_other_running: bool) -> None:
     tasks = {support.TASK_ID: support.task_record(ledger.STATUS_SCHEDULED)}
     if is_other_running:
@@ -41,19 +47,21 @@ def write_due_task(ledger_path, *, is_other_running: bool) -> None:
 
 @pytest.mark.usefixtures("running_task_lock")
 @pytest.mark.parametrize(
-    ("free_memory_percent", "load_average", "expected_hold"),
+    ("free_memory_percent", "idle_cpu_count", "expected_hold"),
     [
-        ("14", "0.00", ledger.RESOURCE_HOLD_MEMORY),
-        ("5", "9.00", ledger.RESOURCE_HOLD_MEMORY),
-        ("15", "8.00", ledger.RESOURCE_HOLD_CPU),
-        ("unreadable", "unreadable", None),
+        ("14", 8.0, ledger.RESOURCE_HOLD_MEMORY),
+        ("5", 0.5, ledger.RESOURCE_HOLD_MEMORY),
+        ("15", 1.9, ledger.RESOURCE_HOLD_CPU),
+        ("15", 2.0, None),
+        ("unreadable", None, None),
     ],
 )
 def test_agent_holds_due_task_while_another_runs_under_load(
-    ledger_path, started_task_ids, monkeypatch, free_memory_percent, load_average, expected_hold
+    ledger_path, started_task_ids, monkeypatch, free_memory_percent, idle_cpu_count, expected_hold
 ):
     monkeypatch.setenv("GOLEM_FREE_MEMORY_PERCENT", free_memory_percent)
-    monkeypatch.setenv("GOLEM_LOAD_AVERAGE", load_average)
+    if idle_cpu_count is not None:
+        save_idle_cpus(idle_cpu_count)
     write_due_task(ledger_path, is_other_running=True)
 
     launch_agent.run_launch_agent_pass()
@@ -62,11 +70,22 @@ def test_agent_holds_due_task_while_another_runs_under_load(
     assert support.read_task(ledger_path).get("resource_hold") == expected_hold
 
     monkeypatch.setenv("GOLEM_FREE_MEMORY_PERCENT", "50")
-    monkeypatch.setenv("GOLEM_LOAD_AVERAGE", "0.00")
+    save_idle_cpus(8.0)
     start_queue.record_start()
     launch_agent.run_launch_agent_pass()
 
     assert "resource_hold" not in support.read_task(ledger_path)
+
+
+@pytest.mark.usefixtures("running_task_lock")
+@pytest.mark.parametrize("age_seconds", [91, -91])
+def test_agent_ignores_stale_idle_cpu_result(ledger_path, started_task_ids, age_seconds):
+    save_idle_cpus(0.0, age_seconds=age_seconds)
+    write_due_task(ledger_path, is_other_running=True)
+
+    launch_agent.run_launch_agent_pass()
+
+    assert started_task_ids == [support.TASK_ID]
 
 
 def test_agent_starts_due_task_under_load_when_nothing_runs(

@@ -6,11 +6,12 @@ from typing import TYPE_CHECKING, Literal, NamedTuple
 if TYPE_CHECKING:
     from pathlib import Path
 
-from golem import chains, ledger, locks
+from golem import chains, idle_cpus, ledger, locks
 from golem.worktrees import task_directories
 
 HOLD_INTERVAL: Literal["interval"] = "interval"
 MIN_FREE_MEMORY_PERCENT = 15
+MIN_IDLE_CPUS = 2
 START_INTERVAL = timedelta(minutes=1)
 SYSCTL_TIMEOUT_SECONDS = 5
 type StartHold = ledger.ResourceHold | Literal["interval"]
@@ -37,7 +38,7 @@ def sysctl_value(name: str) -> str | None:
     return result.stdout.strip() if result.returncode == 0 else None
 
 
-def resource_hold() -> ledger.ResourceHold | None:
+def resource_hold(now: datetime) -> ledger.ResourceHold | None:
     free_memory_percent = sysctl_value("kern.memorystatus_level")
     if (
         free_memory_percent is not None
@@ -45,16 +46,10 @@ def resource_hold() -> ledger.ResourceHold | None:
         and int(free_memory_percent) < MIN_FREE_MEMORY_PERCENT
     ):
         return ledger.RESOURCE_HOLD_MEMORY
-    core_count_text = sysctl_value("hw.physicalcpu")
-    load_text = sysctl_value("vm.loadavg")
-    if core_count_text is None or load_text is None:
-        return None
-    try:
-        core_count = int(core_count_text)
-        load_average = float(load_text.strip("{} ").split()[0])
-    except ValueError, IndexError:
-        return None
-    return ledger.RESOURCE_HOLD_CPU if load_average >= core_count else None
+    idle_cpu_count = idle_cpus.recent_idle_cpu_count(now)
+    if idle_cpu_count is not None and idle_cpu_count < MIN_IDLE_CPUS:
+        return ledger.RESOURCE_HOLD_CPU
+    return None
 
 
 def last_start_path() -> Path:
@@ -76,7 +71,7 @@ def is_recent_start(now: datetime) -> bool:
 def start_hold(tasks: ledger.Tasks, now: datetime) -> StartHold | None:
     if not any(task["status"] == ledger.STATUS_RUNNING for task in tasks.values()):
         return None
-    return resource_hold() or (HOLD_INTERVAL if is_recent_start(now) else None)
+    return resource_hold(now) or (HOLD_INTERVAL if is_recent_start(now) else None)
 
 
 def is_claim_directory_busy(tasks: ledger.Tasks, task: ledger.Task) -> bool:
