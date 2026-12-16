@@ -86,7 +86,7 @@ def test_dependent_finished_by_continue_settles_parents_thread(server, ledger_pa
         gate="exit 1",
         gate_stop_reason=support.GATE_STOP_REASON,
     )
-    monkeypatch.setattr(spawn, "start_task_executor", lambda *_, **__: None)
+    monkeypatch.setattr(spawn, "start_task_executor", lambda *_: None)
 
     assert cli.main(["continue", support.CHILD_ID, "--force"]) == 0
     assert cli.main(["_execute", support.CHILD_ID, f"{support.CHILD_ID}-session"]) == 0

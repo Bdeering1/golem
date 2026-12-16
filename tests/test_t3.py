@@ -409,7 +409,7 @@ def test_launch_agent_resumes_lost_watch_on_waiting_task(
     ]
     started_task_ids = []
     monkeypatch.setattr(
-        spawn, "start_task_executor", lambda task_id, _task, **_: started_task_ids.append(task_id)
+        spawn, "start_task_executor", lambda task_id, _task: started_task_ids.append(task_id)
     )
     act_after_each_poll(
         monkeypatch, lambda: server.projections.__setitem__(0, ANSWERED_PROJECTIONS[-1])
