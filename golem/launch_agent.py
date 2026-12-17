@@ -130,7 +130,7 @@ def review_thread_ids(tasks: ledger.Tasks) -> dict[str, str]:
     return thread_ids
 
 
-@functools.cache
+@functools.lru_cache(maxsize=1)
 def reused_token(_origin: str, _reissue_period: int) -> str:
     return t3_code.issue_token()
 
@@ -138,7 +138,8 @@ def reused_token(_origin: str, _reissue_period: int) -> str:
 def working_thread_ids(thread_ids: dict[str, str]) -> dict[str, str]:
     try:
         origin = t3_code.server_origin()
-        token = reused_token(origin, int(time.monotonic() // t3.TOKEN_REISSUE_SECONDS))
+        # Wall-clock time, since monotonic time stops while the Mac sleeps and the token expires.
+        token = reused_token(origin, int(time.time() // t3.TOKEN_REISSUE_SECONDS))
     except t3_code.T3_CODE_ERRORS:
         return {}
     working_ids: dict[str, str] = {}
@@ -146,8 +147,12 @@ def working_thread_ids(thread_ids: dict[str, str]) -> dict[str, str]:
         try:
             if t3.is_agent_working(t3_code.thread_projection(origin, token, thread_id)):
                 working_ids[task_id] = thread_id
-        except t3_code.T3_CODE_ERRORS:
+        # A connection error, including a rejected token, would repeat for every other thread.
+        except t3_code.CONNECTION_ERRORS:
             reused_token.cache_clear()
+            break
+        except t3_code.T3_CODE_ERRORS:
+            continue
     return working_ids
 
 

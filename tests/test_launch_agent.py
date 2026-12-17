@@ -726,7 +726,7 @@ def test_launch_agent_records_thread_state_of_finished_chain(
     ],
 )
 def test_launch_agent_keeps_last_thread_state_without_reading(
-    server, ledger_path, monkeypatch, fields, is_running
+    server, ledger_path, fields, is_running
 ):
     support.write_task(
         ledger_path,

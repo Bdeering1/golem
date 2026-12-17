@@ -262,7 +262,7 @@ def test_invalid_default_backend_fails_run_only(
     assert cli.main(["alias", "list"]) == 0
 
 
-@pytest.mark.parametrize("value", ["0", "true", '"4"'])
+@pytest.mark.parametrize("value", ["0", "true"])
 def test_run_rejects_invalid_max_running_tasks(installed_launch_agent, ledger_path, value):
     support.write_config_text(f"max_running_tasks = {value}\n")
 

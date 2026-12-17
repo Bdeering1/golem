@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from golem import app_install, cli, idle_cpus, ledger, migrations, t3_code
+from golem import app_install, cli, idle_cpus, launch_agent, ledger, migrations, t3_code
 from golem.clients import codex_app
 from tests import support, t3_support
 
@@ -232,6 +232,11 @@ esac
 @pytest.fixture(autouse=True)
 def no_cpu_ticks(monkeypatch):
     monkeypatch.setattr(idle_cpus, "read_cpu_ticks", lambda: None)
+
+
+@pytest.fixture(autouse=True)
+def no_reused_token():
+    launch_agent.reused_token.cache_clear()
 
 
 @pytest.fixture(autouse=True)

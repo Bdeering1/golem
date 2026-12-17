@@ -12,6 +12,7 @@ from golem import (
     locks,
     spawn,
     start_queue,
+    t3_code,
     working_threads,
 )
 from tests import support
@@ -137,28 +138,24 @@ def test_agent_holds_due_task_at_the_running_task_cap(
 
 
 @pytest.mark.parametrize(
-    ("review_fields", "projection", "is_t3_code_running", "expected_hold"),
+    ("review_fields", "projection", "expected_hold"),
     [
-        pytest.param({}, {"runs": [ACTIVE_RUN]}, True, "slot", id="agent-working"),
+        pytest.param({}, {"runs": [ACTIVE_RUN]}, "slot", id="agent-working"),
         pytest.param(
             {"pull_requests": [{"url": "https://github.com/o/r/pull/1", "state": "open"}]},
             {"runs": [ACTIVE_RUN]},
-            True,
             "slot",
             id="open-pull-request",
         ),
         pytest.param(
             {},
             {"runs": [ACTIVE_RUN], "runtimeRequests": [{"id": "request", "status": "pending"}]},
-            True,
             None,
             id="waiting-for-answer",
         ),
-        pytest.param({}, {"runs": [ACTIVE_RUN]}, False, None, id="t3-code-not-running"),
         pytest.param(
             {},
             {"runs": [{**ACTIVE_RUN, "status": "completed"}]},
-            True,
             None,
             id="agent-finished",
         ),
@@ -170,14 +167,48 @@ def test_review_task_counts_while_an_agent_works_in_its_thread(
     server,
     review_fields,
     projection,
-    is_t3_code_running,
     expected_hold,
 ):
     support.write_config_text("max_running_tasks = 1")
     server.projections = [projection]
-    if not is_t3_code_running:
-        server.runtime_path.unlink()
     write_due_task(ledger_path, is_other_running=False, **{REVIEW_ID: review_task(**review_fields)})
+
+    launch_agent.run_launch_agent_pass()
+
+    assert started_task_ids == ([] if expected_hold else [support.TASK_ID])
+    assert support.read_task(ledger_path).get("resource_hold") == expected_hold
+
+
+@pytest.mark.parametrize(
+    ("error", "unreadable_thread_ids", "expected_hold"),
+    [
+        pytest.param(
+            t3_code.T3CodeError("Thread not found"), {"gone"}, "slot", id="missing-thread"
+        ),
+        pytest.param(OSError("connection refused"), {"gone", "thread"}, None, id="server-down"),
+    ],
+)
+@pytest.mark.usefixtures("server")
+def test_unreadable_review_thread_does_not_count(
+    ledger_path, started_task_ids, monkeypatch, error, unreadable_thread_ids, expected_hold
+):
+    support.write_config_text("max_running_tasks = 1")
+
+    def thread_projection(_origin: str, _token: str, thread_id: str) -> ledger.JsonObject:
+        if thread_id in unreadable_thread_ids:
+            raise error
+        return {"runs": [ACTIVE_RUN]}
+
+    monkeypatch.setattr(t3_code, "thread_projection", thread_projection)
+    unreadable_task = support.task_record(
+        ledger.STATUS_FINISHED,
+        task_id="gone1",
+        finished_at=minutes_ago(1),
+        t3_code_thread_id="gone",
+    )
+    write_due_task(
+        ledger_path, is_other_running=False, gone1=unreadable_task, **{REVIEW_ID: review_task()}
+    )
 
     launch_agent.run_launch_agent_pass()
 
