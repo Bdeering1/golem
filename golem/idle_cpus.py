@@ -1,7 +1,7 @@
 import ctypes
 import os
 import time
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, NamedTuple
 
 from golem import ledger
@@ -15,7 +15,6 @@ CPU_STATE_COUNT = 4
 CPU_STATE_IDLE = 2
 TICK_MODULUS = 2**32
 WINDOW_SECONDS = 30
-MAX_RESULT_AGE = timedelta(seconds=90)
 LIBSYSTEM = ctypes.CDLL(LIBSYSTEM_PATH)
 LIBSYSTEM.mach_host_self.restype = ctypes.c_uint
 
@@ -73,18 +72,6 @@ def measure_idle_cpus(window_start: TickReading | None) -> TickReading | None:
 
 
 def recent_idle_cpu_count(now: datetime) -> float | None:
-    try:
-        result = ledger.json_object(ledger.parse_json(idle_cpus_path().read_text(encoding="utf-8")))
-    except FileNotFoundError, ValueError:
-        return None
-    if result is None:
-        return None
-    saved_count = result.get("idle_cpus")
-    measured_at = result.get("measured_at")
-    if not isinstance(saved_count, int | float) or not isinstance(measured_at, str):
-        return None
-    try:
-        is_stale = abs(now - datetime.fromisoformat(measured_at)) > MAX_RESULT_AGE
-    except ValueError:
-        return None
-    return None if is_stale else saved_count
+    result = ledger.recent_measurement(idle_cpus_path(), now)
+    saved_count = None if result is None else result.get("idle_cpus")
+    return saved_count if isinstance(saved_count, int | float) else None
