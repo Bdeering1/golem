@@ -1,9 +1,11 @@
+import functools
 import os
 import plistlib
 import shutil
 import subprocess
 import sys
 import threading
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -128,20 +130,24 @@ def review_thread_ids(tasks: ledger.Tasks) -> dict[str, str]:
     return thread_ids
 
 
+@functools.cache
+def reused_token(_origin: str, _reissue_period: int) -> str:
+    return t3_code.issue_token()
+
+
 def working_thread_ids(thread_ids: dict[str, str]) -> dict[str, str]:
     try:
         origin = t3_code.server_origin()
-        token = t3_code.issue_token()
+        token = reused_token(origin, int(time.monotonic() // t3.TOKEN_REISSUE_SECONDS))
     except t3_code.T3_CODE_ERRORS:
         return {}
     working_ids: dict[str, str] = {}
     for task_id, thread_id in thread_ids.items():
         try:
-            projection = t3_code.thread_projection(origin, token, thread_id)
+            if t3.is_agent_working(t3_code.thread_projection(origin, token, thread_id)):
+                working_ids[task_id] = thread_id
         except t3_code.T3_CODE_ERRORS:
-            continue
-        if t3.is_agent_working(projection):
-            working_ids[task_id] = thread_id
+            reused_token.cache_clear()
     return working_ids
 
 

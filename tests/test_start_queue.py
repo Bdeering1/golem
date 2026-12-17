@@ -4,7 +4,16 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from golem import executor, idle_cpus, launch_agent, ledger, locks, spawn, start_queue
+from golem import (
+    executor,
+    idle_cpus,
+    launch_agent,
+    ledger,
+    locks,
+    spawn,
+    start_queue,
+    working_threads,
+)
 from tests import support
 
 RUNNING_ID = "run1"
@@ -174,6 +183,21 @@ def test_review_task_counts_while_an_agent_works_in_its_thread(
 
     assert started_task_ids == ([] if expected_hold else [support.TASK_ID])
     assert support.read_task(ledger_path).get("resource_hold") == expected_hold
+
+
+@pytest.mark.parametrize("age_seconds", [0, 91, -91])
+def test_start_hold_counts_only_a_recent_working_thread_result(ledger_path, age_seconds):
+    support.write_config_text("max_running_tasks = 1")
+    working_threads.save_working_threads(
+        {REVIEW_ID: "thread"}, datetime.now(UTC) - timedelta(seconds=age_seconds)
+    )
+    write_due_task(ledger_path, is_other_running=False, **{REVIEW_ID: review_task()})
+
+    is_held = start_queue.is_start_held(
+        support.read_tasks(ledger_path), support.TASK_ID, datetime.now(UTC)
+    )
+
+    assert is_held == (age_seconds == 0)
 
 
 def test_working_review_task_applies_the_memory_hold(
