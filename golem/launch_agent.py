@@ -147,7 +147,7 @@ def working_thread_ids(thread_ids: dict[str, str]) -> dict[str, str]:
         try:
             if t3.is_agent_working(t3_code.thread_projection(origin, token, thread_id)):
                 working_ids[task_id] = thread_id
-        # A connection error, including a rejected token, would repeat for every other thread.
+        # A connection error would repeat for every other thread.
         except t3_code.CONNECTION_ERRORS:
             reused_token.cache_clear()
             break
