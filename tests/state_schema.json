@@ -1,5 +1,5 @@
 {
-  "version": 0,
+  "version": 1,
   "files": {
     "tasks.json": [
       "dict",
@@ -215,6 +215,7 @@
           [
             "Literal",
             "memory",
+            "slot",
             "cpu"
           ],
           false

@@ -219,6 +219,7 @@ fi
         "sysctl": """#!/bin/sh
 case "$2" in
     kern.memorystatus_level) echo "${GOLEM_FREE_MEMORY_PERCENT:-50}" ;;
+    hw.memsize) echo "${GOLEM_MEMORY_SIZE:-}" ;;
 esac
 """,
     }.items():

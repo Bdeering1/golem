@@ -97,6 +97,7 @@ Located at  `~/.config/golem/config.toml` or `$XDG_CONFIG_HOME`.
 
 ```toml
 default_backend = "codex" # Claude is the default if unspecified
+max_running_tasks = 4 # Tasks that run at once; the default is one per 4 GiB of RAM
 
 # Shell aliases with template args
 [aliases]

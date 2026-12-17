@@ -201,6 +201,7 @@ def require_claude_account_backend(backend_id: str, agent_args: list[str]) -> No
 
 def run_task_from_arguments(arguments: ledger.Arguments) -> int:
     usage_windows.usage_window_entries(os.environ.copy())
+    config.max_running_tasks()
     default_backend = load_default_backend()
     arguments.backend = arguments.backend or default_backend
     backend = registry.BACKENDS[arguments.backend]

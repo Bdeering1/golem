@@ -553,6 +553,13 @@ def is_request_pending(projection: ledger.JsonObject) -> bool:
     )
 
 
+def is_agent_working(projection: ledger.JsonObject) -> bool:
+    run = t3_code.latest_run_not_cancelled_before_start(projection)
+    return not is_request_pending(projection) and (
+        has_active_run(run) or has_unfinished_subagent_work(projection, run)
+    )
+
+
 def last_reply(projection: ledger.JsonObject, run: ledger.JsonObject | None) -> str | None:
     if run is None:
         return None
