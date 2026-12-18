@@ -508,6 +508,7 @@ fn short_age_text(timestamp: Option<&str>, now: DateTime<Local>) -> String {
 fn list_reason(task: &Task) -> String {
     match task.resource_hold.as_deref() {
         Some("memory") => return "waiting for memory".to_string(),
+        Some("slot") => return "waiting for a slot".to_string(),
         Some("cpu") => return "waiting for CPU".to_string(),
         _ => {}
     }

@@ -6,13 +6,14 @@ from typing import TYPE_CHECKING, Literal, NamedTuple
 if TYPE_CHECKING:
     from pathlib import Path
 
-from golem import chains, idle_cpus, ledger, locks
+from golem import chains, config, idle_cpus, ledger, locks, working_threads
 from golem.worktrees import task_directories
 
 HOLD_INTERVAL: Literal["interval"] = "interval"
 MIN_FREE_MEMORY_PERCENT = 15
 MIN_IDLE_CPUS = 2
 START_INTERVAL = timedelta(minutes=1)
+MEMORY_PER_TASK_BYTES = 4 * 2**30
 SYSCTL_TIMEOUT_SECONDS = 5
 type StartHold = ledger.ResourceHold | Literal["interval"]
 
@@ -38,7 +39,30 @@ def sysctl_value(name: str) -> str | None:
     return result.stdout.strip() if result.returncode == 0 else None
 
 
-def resource_hold(now: datetime) -> ledger.ResourceHold | None:
+def default_running_task_cap() -> int | None:
+    memory_size = sysctl_value("hw.memsize")
+    if memory_size is None or not memory_size.isdigit():
+        return None
+    return max(1, int(memory_size) // MEMORY_PER_TASK_BYTES)
+
+
+def running_task_cap() -> int | None:
+    try:
+        configured_cap = config.max_running_tasks()
+    except SystemExit:
+        configured_cap = None
+    return configured_cap or default_running_task_cap()
+
+
+def counted_task_count(tasks: ledger.Tasks, now: datetime) -> int:
+    working_task_ids = working_threads.recent_working_task_ids(now)
+    return sum(
+        task["status"] == ledger.STATUS_RUNNING or task_id in working_task_ids
+        for task_id, task in tasks.items()
+    )
+
+
+def resource_hold(task_count: int, now: datetime) -> ledger.ResourceHold | None:
     free_memory_percent = sysctl_value("kern.memorystatus_level")
     if (
         free_memory_percent is not None
@@ -46,6 +70,9 @@ def resource_hold(now: datetime) -> ledger.ResourceHold | None:
         and int(free_memory_percent) < MIN_FREE_MEMORY_PERCENT
     ):
         return ledger.RESOURCE_HOLD_MEMORY
+    cap = running_task_cap()
+    if cap is not None and task_count >= cap:
+        return ledger.RESOURCE_HOLD_SLOT
     idle_cpu_count = idle_cpus.recent_idle_cpu_count(now)
     if idle_cpu_count is not None and idle_cpu_count < MIN_IDLE_CPUS:
         return ledger.RESOURCE_HOLD_CPU
@@ -69,9 +96,10 @@ def is_recent_start(now: datetime) -> bool:
 
 
 def start_hold(tasks: ledger.Tasks, now: datetime) -> StartHold | None:
-    if not any(task["status"] == ledger.STATUS_RUNNING for task in tasks.values()):
+    task_count = counted_task_count(tasks, now)
+    if task_count == 0:
         return None
-    return resource_hold(now) or (HOLD_INTERVAL if is_recent_start(now) else None)
+    return resource_hold(task_count, now) or (HOLD_INTERVAL if is_recent_start(now) else None)
 
 
 def is_claim_directory_busy(tasks: ledger.Tasks, task: ledger.Task) -> bool:

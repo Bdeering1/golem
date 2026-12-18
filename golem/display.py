@@ -35,6 +35,7 @@ STATUS_COLUMNS = {
 }
 RESOURCE_HOLD_TEXTS = {
     ledger.RESOURCE_HOLD_MEMORY: "waiting for memory",
+    ledger.RESOURCE_HOLD_SLOT: "waiting for a slot",
     ledger.RESOURCE_HOLD_CPU: "waiting for CPU",
 }
 DONE_THREAD_STATES = {

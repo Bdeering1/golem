@@ -236,7 +236,7 @@ class ThreadWatcher:
     is_title_request_pending: bool = False
 
     def current_token(self) -> str:
-        now = time.monotonic()
+        now = time.time()
         if now - self.token_issued_at >= TOKEN_REISSUE_SECONDS:
             self.token = t3_code.issue_token()
             self.token_issued_at = now
@@ -359,7 +359,7 @@ def task_thread_watcher(
         record_progress,
         native_session_id=task.get("native_session_id"),
         token=token,
-        token_issued_at=time.monotonic(),
+        token_issued_at=time.time(),
         is_title_request_pending=is_title_request_pending,
     )
 
@@ -550,6 +550,13 @@ def is_request_pending(projection: ledger.JsonObject) -> bool:
     return any(
         request.get("status") == "pending"
         for request in json_objects(projection.get("runtimeRequests"))
+    )
+
+
+def is_agent_working(projection: ledger.JsonObject) -> bool:
+    run = t3_code.latest_run_not_cancelled_before_start(projection)
+    return not is_request_pending(projection) and (
+        has_active_run(run) or has_unfinished_subagent_work(projection, run)
     )
 
 

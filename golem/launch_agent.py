@@ -1,14 +1,17 @@
+import functools
 import os
 import plistlib
 import shutil
 import subprocess
 import sys
 import threading
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 
 from golem import (
     chains,
+    config,
     display,
     file_changes,
     idle_cpus,
@@ -21,6 +24,7 @@ from golem import (
     t3_code,
     thread_settling,
     usage_windows,
+    working_threads,
 )
 from golem.backends import claude_hooks, t3
 from golem.worktrees import branch_pull_requests, worktree_cleanup
@@ -117,13 +121,55 @@ def wake_launch_agent_and_report(task_id: str, when: datetime) -> int:
     return 0
 
 
+def review_thread_ids(tasks: ledger.Tasks) -> dict[str, str]:
+    thread_ids: dict[str, str] = {}
+    for row in display.list_rows(tasks, datetime.now().astimezone().date()):
+        thread_id = tasks[row.task_id].get("t3_code_thread_id")
+        if row.column == display.COLUMN_REVIEW and thread_id is not None:
+            thread_ids[row.task_id] = thread_id
+    return thread_ids
+
+
+@functools.lru_cache(maxsize=1)
+def reused_token(_origin: str, _reissue_period: int) -> str:
+    return t3_code.issue_token()
+
+
+def working_thread_ids(thread_ids: dict[str, str]) -> dict[str, str]:
+    try:
+        origin = t3_code.server_origin()
+        # Wall-clock time, since monotonic time stops while the Mac sleeps and the token expires.
+        token = reused_token(origin, int(time.time() // t3.TOKEN_REISSUE_SECONDS))
+    except t3_code.T3_CODE_ERRORS:
+        return {}
+    working_ids: dict[str, str] = {}
+    for task_id, thread_id in thread_ids.items():
+        try:
+            if t3.is_agent_working(t3_code.thread_projection(origin, token, thread_id)):
+                working_ids[task_id] = thread_id
+        # A connection error would repeat for every other thread.
+        except t3_code.CONNECTION_ERRORS:
+            reused_token.cache_clear()
+            break
+        except t3_code.T3_CODE_ERRORS:
+            continue
+    return working_ids
+
+
+def measure_working_threads(*, is_t3_code_running: bool) -> None:
+    thread_ids = review_thread_ids(ledger.load_tasks()) if is_t3_code_running else {}
+    working_ids = working_thread_ids(thread_ids) if thread_ids else {}
+    working_threads.save_working_threads(working_ids, datetime.now(UTC))
+
+
 def run_launch_agent_pass() -> list[subprocess.Popen[bytes]]:
     rotate_agent_log()
+    is_t3_code_running = t3_code.is_running()
+    measure_working_threads(is_t3_code_running=is_t3_code_running)
     now = datetime.now(UTC)
     due_tasks: list[tuple[str, ledger.Task]] = []
     failed_tasks: list[tuple[str, ledger.Task]] = []
     hook_directories: set[str] = set()
-    is_t3_code_running = t3_code.is_running()
     with ledger.locked_tasks() as tasks:
         locks.remove_orphan_run_locks()
         ledger.remove_interrupted_ledger_writes()
@@ -245,7 +291,15 @@ def refresh_chain_states_then_signal(refresh_done: threading.Event, done_writer:
         os.close(done_writer)
 
 
+def report_invalid_running_task_cap() -> None:
+    try:
+        config.max_running_tasks()
+    except SystemExit as error:
+        print(error, file=sys.stderr)
+
+
 def run_launch_agent() -> int:
+    report_invalid_running_task_cap()
     window_environment = {**os.environ, **ledger.load_settings().get("agent_environment", {})}
     window_entries = agent_usage_window_entries(window_environment)
     refresh_done = threading.Event()

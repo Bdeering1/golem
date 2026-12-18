@@ -5,5 +5,10 @@ if TYPE_CHECKING:
 
     from golem import ledger
 
+
+def allow_slot_resource_hold(_: ledger.StateFiles) -> None:
+    pass
+
+
 # Append only; never edit, remove or reorder an existing migration.
-MIGRATIONS: list[Callable[[ledger.StateFiles], None]] = []
+MIGRATIONS: list[Callable[[ledger.StateFiles], None]] = [allow_slot_resource_hold]

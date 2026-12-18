@@ -726,7 +726,7 @@ def test_launch_agent_records_thread_state_of_finished_chain(
     ],
 )
 def test_launch_agent_keeps_last_thread_state_without_reading(
-    server, ledger_path, monkeypatch, fields, is_running
+    server, ledger_path, fields, is_running
 ):
     support.write_task(
         ledger_path,
@@ -737,7 +737,7 @@ def test_launch_agent_keeps_last_thread_state_without_reading(
     )
     if not is_running:
         server.runtime_path.unlink()
-    monkeypatch.setattr(t3_code, "thread_projection", lambda *_: pytest.fail("thread read"))
+    server.projections[0] = {"thread": {"deletedAt": "2030-01-01T10:00:00Z"}}
 
     assert launch_agent.run_launch_agent() == 0
 

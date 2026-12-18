@@ -6,6 +6,7 @@ import shutil
 import tempfile
 from collections import defaultdict
 from contextlib import contextmanager
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, NotRequired, TypedDict, cast, get_args
 
@@ -46,6 +47,7 @@ CANCELLABLE_STATUSES = {
     STATUS_BLOCKED,
 }
 CHAIN_DONE_AGE_DAYS = 7
+MAX_MEASUREMENT_AGE = timedelta(seconds=90)
 ThreadState = Literal["unsettled", "settled", "archived", "deleted"]
 THREAD_STATE_UNSETTLED: ThreadState = "unsettled"
 THREAD_STATE_SETTLED: ThreadState = "settled"
@@ -54,8 +56,9 @@ THREAD_STATE_DELETED: ThreadState = "deleted"
 ThreadSettle = Literal["pending", "done"]
 THREAD_SETTLE_PENDING: ThreadSettle = "pending"
 THREAD_SETTLE_DONE: ThreadSettle = "done"
-ResourceHold = Literal["memory", "cpu"]
+ResourceHold = Literal["memory", "slot", "cpu"]
 RESOURCE_HOLD_MEMORY: ResourceHold = "memory"
+RESOURCE_HOLD_SLOT: ResourceHold = "slot"
 RESOURCE_HOLD_CPU: ResourceHold = "cpu"
 PullRequestState = Literal["open", "merged", "closed"]
 PULL_REQUEST_STATES: tuple[PullRequestState, ...] = get_args(PullRequestState)
@@ -262,6 +265,21 @@ def parse_json(text: str) -> object:
 
 def json_object(value: object) -> JsonObject | None:
     return cast("JsonObject", value) if isinstance(value, dict) else None
+
+
+def recent_measurement(path: Path, now: datetime) -> JsonObject | None:
+    try:
+        result = json_object(parse_json(path.read_text(encoding="utf-8")))
+    except FileNotFoundError, ValueError:
+        return None
+    measured_at = None if result is None else result.get("measured_at")
+    if not isinstance(measured_at, str):
+        return None
+    try:
+        is_stale = abs(now - datetime.fromisoformat(measured_at)) > MAX_MEASUREMENT_AGE
+    except ValueError:
+        return None
+    return None if is_stale else result
 
 
 def ledger_temporary_prefix(task_ledger_path: Path) -> str:
