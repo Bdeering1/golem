@@ -23,16 +23,16 @@ Properties, each with the harm it prevents:
 - `current.cfg` models the code as it is and must pass.
 - `wait-before-fix.cfg` and `settle-before-fix.cfg` model the code before Fix/Settle On Latest Active Run, when both decisions used `t3_code.latest_run`. Each must still fail. If one stops failing, the model can no longer catch that bug.
 
-Read every TLC result with the `statechart` skill: read its `SKILL.md` and follow it. It tells a counterexample as its shortest path in plain words, and charts the states when the check passes.
+If the `statechart` skill is available, read every TLC result with it: read its `SKILL.md` and follow it. It tells a counterexample as its shortest path in plain words, and charts the states when the check passes.
 
 ## When you change covered code
 
 `tests/test_formal_model.py` hashes the covered functions and constants and fails when one changes. Then:
 
-1. Decide whether the change alters what Poll or Settle decide, or which T3 Code behaviour golem relies on.
+1. Diff the covered code against the last commit that changed `tests/test_formal_model.py`, where the model was last confirmed. Decide whether the change alters what Poll or Settle decide, or which T3 Code behaviour golem relies on.
 2. If it does, change the matching action in the model so it describes the new code, then run `formal/check.sh`.
 3. If `current.cfg` now fails, treat the counterexample as a bug in the code first. Change the model to make it pass only if the model was wrong about the code or about T3 Code, and say which in the PR.
-4. Update the hashes in `tests/test_formal_model.py` only after the model describes the new code, and move the sync commit below to the commit you checked.
+4. Update the hashes in `tests/test_formal_model.py` only after the model describes the new code.
 
 ## Scope
 
@@ -47,5 +47,3 @@ Read every TLC result with the `statechart` skill: read its `SKILL.md` and follo
 | `Poll` | `backends/t3.py`: `wait_for_quiet_thread`, `has_active_run`, `has_unfinished_subagent_work`, `is_awaiting_restart_continuation`, `is_continuation_start_retried`, `run_items`, `latest_run_outcome`, `TERMINAL_RUN_STATUSES`, `TERMINAL_ITEM_STATUSES` |
 | `Settle` | `t3_code.py`: `settle_idle_thread`, `is_thread_settleable` |
 | `Latest(rule)` | `t3_code.py`: `latest_run`, `latest_run_not_cancelled_before_start`, `is_cancelled_before_start`, `CANCELLED_RUN_STATUS` |
-
-Sync commit: 8513790 (Feat/Max Running Tasks). The model was last confirmed against the covered code at this commit.
