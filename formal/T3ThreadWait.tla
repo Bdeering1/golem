@@ -31,7 +31,7 @@ VARIABLES
     subagent,        \* "running" | "ended": a subagent from golem's sent run
     golem,           \* "waiting" | "finished"
     decidedRun,      \* the run whose result golem recorded
-    quietAtDecision, \* no run was queued or running when golem finished
+    quietAtDecision, \* no run was queued or running and no subagent was running when golem finished
     settle,          \* "none" | "settled" | "skipped"
     skipJustified    \* a later run had started or was pending when golem skipped settling
 
@@ -108,7 +108,7 @@ Poll ==
     /\ subagent # "running"
     /\ golem' = "finished"
     /\ decidedRun' = run
-    /\ quietAtDecision' = \A r \in Runs : status[r] \notin Active
+    /\ quietAtDecision' = (subagent # "running" /\ \A r \in Runs : status[r] \notin Active)
     /\ UNCHANGED <<status, started, startedLate, subagent, settle, skipJustified>>
 
 \* settle_idle_thread runs once, after a dependent task succeeds; a skip is never retried.
@@ -130,7 +130,7 @@ Next ==
 Spec == Init /\ [][Next]_vars
 
 -----------------------------------------------------------------------------
-\* golem records a task's result only when the thread has no queued or running run.
+\* golem records a task's result only when no run is queued or running and no subagent is running.
 FinishesOnlyWhenQuiet == golem = "finished" => quietAtDecision
 
 \* The recorded result comes from a run that actually ran.
