@@ -52,9 +52,9 @@ Latest(rule) ==
 
 NextRun == IF Present = Runs THEN NoRun ELSE CHOOSE r \in Runs \ Present : \A s \in Runs \ Present : r <= s
 
-\* golem's wait loop starts once `thread send --wait` returns, after run 1 ends.
+\* After a send, golem's wait loop starts once run 1 ends; a resumed watch can start while it runs.
 Init ==
-    /\ status = [r \in Runs |-> IF r = 1 THEN "completed" ELSE "absent"]
+    /\ status \in {[r \in Runs |-> IF r = 1 THEN first ELSE "absent"] : first \in {"running", "completed"}}
     /\ started = [r \in Runs |-> r = 1]
     /\ startedLate = [r \in Runs |-> FALSE]
     /\ subagent \in {"running", "ended"}

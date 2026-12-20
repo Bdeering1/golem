@@ -37,15 +37,15 @@ Read every TLC result with the `statechart` skill: read its `SKILL.md` and follo
 ## Scope
 
 - Bound: 5 runs per thread, including golem's sent run. One subagent.
-- Not modelled: request-pending and session-ended exits, `is_sent_run_cancelled_before_start` (golem's own send cancelled before it starts), run failures and usage limits, token reissue, and the timestamp comparison in `has_unfinished_subagent_work` (the model queues the wake run in the same step the subagent ends).
+- Not modelled: request-pending, session-ended and lost-watch exits, server restarts that cancel a started run and continue it in a new run (`is_awaiting_restart_continuation` never applies because every cancel in the model happens before a start), `is_sent_run_cancelled_before_start` (golem's own send cancelled before it starts), run failures and usage limits, token reissue, and the timestamp comparison in `has_unfinished_subagent_work` (the model queues the wake run in the same step the subagent ends).
 - Assumes T3 Code runs one run at a time and starts queued runs in order.
 
 ## Coverage
 
 | Model part | Code |
 | --- | --- |
-| `Poll` | `backends/t3.py`: `wait_for_quiet_thread`, `has_active_run`, `has_unfinished_subagent_work` |
+| `Poll` | `backends/t3.py`: `wait_for_quiet_thread`, `has_active_run`, `has_unfinished_subagent_work`, `is_awaiting_restart_continuation` |
 | `Settle` | `t3_code.py`: `settle_idle_thread`, `is_thread_settleable` |
 | `Latest(rule)` | `t3_code.py`: `latest_run`, `latest_run_not_cancelled_before_start`, `is_cancelled_before_start` |
 
-Sync commit: c79bf0a (Fix/Settle On Latest Active Run). The model was last confirmed against the covered code at this commit.
+Sync commit: 8513790 (Feat/Max Running Tasks). The model was last confirmed against the covered code at this commit.
