@@ -1,11 +1,12 @@
 import json
 import os
 import shlex
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
 
-from golem import cli, gates, ledger, locks, spawn, task_setup
+from golem import cli, gates, ledger, locks, spawn, start_queue, task_setup
 from golem.backends import claude, claude_hooks
 from tests import support
 
@@ -293,6 +294,7 @@ def test_setups_in_one_directory_run_one_at_a_time(
     agent_started_path = tmp_path / "agent-started"
     setup_hold_path.touch()
     agent_hold_path.touch()
+    monkeypatch.setattr(start_queue, "START_INTERVAL", timedelta(0))
     monkeypatch.setenv("GOLEM_CLAUDE_HOLD", str(agent_hold_path))
     monkeypatch.setenv("GOLEM_CLAUDE_STARTED", str(agent_started_path))
     held_directory = create_directory(tmp_path, "held")

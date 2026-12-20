@@ -248,7 +248,7 @@ def test_auto_pickup_opens_stopped_task_and_keeps_chain_stopped(
 def started_executors(monkeypatch):
     executors: list[str] = []
     monkeypatch.setattr(
-        spawn, "start_task_executor", lambda task_id, task, **_: executors.append(task_id)
+        spawn, "start_task_executor", lambda task_id, task: executors.append(task_id)
     )
     return executors
 

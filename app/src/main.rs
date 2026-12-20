@@ -2,6 +2,7 @@ mod app;
 mod board;
 mod golem_cli;
 mod ledger;
+mod login_item;
 mod macos;
 mod theme;
 mod zoom;
@@ -19,6 +20,7 @@ fn main() {
         .with_assets(theme::Assets)
         .run(|cx: &mut App| {
             cx.set_activation_policy(ActivationPolicy::Accessory);
+            login_item::enable_once();
             let (toggle_sender, toggle_receiver) = futures::channel::mpsc::unbounded::<()>();
             let tray_sender = toggle_sender.clone();
             TrayIconEvent::set_event_handler(Some(move |event: TrayIconEvent| {
@@ -40,7 +42,7 @@ fn main() {
                 manager
                     .register(HotKey::new(
                         Some(Modifiers::CONTROL | Modifiers::ALT),
-                        Code::KeyG,
+                        Code::KeyO,
                     ))
                     .is_ok()
             });

@@ -8,17 +8,13 @@ from pathlib import Path
 
 import pytest
 
-from golem import cli, ledger, t3_code
+from golem import app_install, cli, idle_cpus, launch_agent, ledger, migrations, t3_code
 from golem.clients import codex_app
 from tests import support, t3_support
 
 GIT_CONFIG = """[user]
     name = Test
     email = test@example.com
-[commit]
-    gpgsign = false
-[tag]
-    gpgsign = false
 [maintenance]
     auto = false
 [gc]
@@ -125,7 +121,6 @@ def record(name, value):
         output.write(value)
 
 record("args", "\\x1e\\n" + "\\n".join(sys.argv[1:]) + "\\n")
-record("cwd", os.getcwd() + "\\n")
 record("api-keys", f"{{int('OPENAI_API_KEY' in os.environ)}} {{int('CODEX_API_KEY' in os.environ)}}\\n")
 record("home", os.environ.get("CODEX_HOME", "") + "\\n")
 
@@ -140,11 +135,13 @@ if sys.argv[1:2] == ["app-server"]:
         rate_limits = json.load(open(limits_path, encoding="utf-8"))
     batch_responses = []
     for line in sys.stdin:
-        record("stdin", line)
+        record("app-server-stdin", line)
         request = json.loads(line)
         if "id" not in request:
             continue
-        if os.environ.get("GOLEM_CODEX_ERROR"):
+        if os.environ.get("GOLEM_CODEX_ERROR") or (
+            os.environ.get("GOLEM_CODEX_NAME_ERROR") and request["method"] == "thread/name/set"
+        ):
             response = {{"id": request["id"], "error": {{"message": "unavailable"}}}}
         elif request["method"] == "account/read":
             response = {{"id": request["id"], "result": account}}
@@ -161,6 +158,8 @@ if sys.argv[1:2] == ["app-server"]:
             continue
         print(json.dumps(response), flush=True)
     sys.exit(0)
+
+record("cwd", os.getcwd() + "\\n")
 
 if sys.argv[1:2] == ["resume"]:
     sys.exit(0)
@@ -217,11 +216,27 @@ else
     printf '[]'
 fi
 """,
+        "sysctl": """#!/bin/sh
+case "$2" in
+    kern.memorystatus_level) echo "${GOLEM_FREE_MEMORY_PERCENT:-50}" ;;
+    hw.memsize) echo "${GOLEM_MEMORY_SIZE:-}" ;;
+esac
+""",
     }.items():
         path = command_path / name
         path.write_text(script, encoding="utf-8")
         path.chmod(0o755)
     return command_path
+
+
+@pytest.fixture(autouse=True)
+def no_cpu_ticks(monkeypatch):
+    monkeypatch.setattr(idle_cpus, "read_cpu_ticks", lambda: None)
+
+
+@pytest.fixture(autouse=True)
+def no_reused_token():
+    launch_agent.reused_token.cache_clear()
 
 
 @pytest.fixture(autouse=True)
@@ -237,6 +252,7 @@ def fake_commands(monkeypatch, tmp_path, fake_bin_path):
             "claude-lc-time",
             "claude-stdout",
             "claude-unrelated",
+            "codex-app-server-stdin",
             "codex-args",
             "codex-cwd",
             "codex-stdin",
@@ -261,6 +277,7 @@ def fake_commands(monkeypatch, tmp_path, fake_bin_path):
     monkeypatch.delenv("T3CODE_HOME", raising=False)
     monkeypatch.setenv("XDG_STATE_HOME", str(state_path))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(config_path))
+    ledger.save_json(ledger.state_version_path(), len(migrations.MIGRATIONS))
     for name, path in paths.items():
         monkeypatch.setenv(f"GOLEM_{name.upper().replace('-', '_')}", str(path))
     monkeypatch.setenv("GOLEM_CODEX_", str(tmp_path / "codex-"))
@@ -282,6 +299,31 @@ def write_pull_requests(fake_commands):
 @pytest.fixture
 def ledger_path():
     return ledger.ledger_path()
+
+
+@pytest.fixture
+def applications(monkeypatch, tmp_path):
+    directory = tmp_path / "Applications"
+    directory.mkdir()
+    monkeypatch.setattr(app_install, "SYSTEM_APPLICATIONS", directory)
+    yield directory
+    directory.chmod(0o755)
+
+
+@pytest.fixture
+def running_app(monkeypatch, tmp_path, fake_commands):
+    marker = tmp_path / "app-running"
+    command_path = tmp_path / "process-bin"
+    command_path.mkdir()
+    for name, script in {
+        "pgrep": '#!/bin/sh\n[ -e "$GOLEM_APP_RUNNING" ]\n',
+        "pkill": '#!/bin/sh\nrm -f "$GOLEM_APP_RUNNING"\n',
+    }.items():
+        (command_path / name).write_text(script, encoding="utf-8")
+        (command_path / name).chmod(0o755)
+    monkeypatch.setenv("PATH", f"{command_path}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("GOLEM_APP_RUNNING", str(marker))
+    return marker
 
 
 @pytest.fixture

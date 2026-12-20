@@ -1,7 +1,9 @@
 import json
 import os
 import queue
+import re
 import subprocess
+import sys
 import threading
 import time
 from contextlib import suppress
@@ -39,6 +41,8 @@ CODEX_UNSUPPORTED_ARGUMENTS = {
     "--remote",
     "--remote-auth-token-env",
 }
+MAX_WORKTREE_NAME_LENGTH = 64
+WORKTREE_NAME_SEGMENT_PATTERN = re.compile(r"[a-zA-Z0-9._-]+")
 CODEX_PROVIDER_OVERRIDE = 'model_provider="openai"'
 CODEX_PROVIDER_ARGUMENTS = ("-c", CODEX_PROVIDER_OVERRIDE)
 NAME: str = "Codex"
@@ -79,16 +83,37 @@ def has_codex_permission_argument(agent_args: list[str]) -> bool:
     )
 
 
-def reject_unsupported_codex_arguments(agent_args: list[str], *, is_run: bool) -> None:
-    unsupported: set[str] = CODEX_UNSUPPORTED_ARGUMENTS | (
-        common.WORKTREE_ARGUMENTS if is_run else set()
-    )
+def reject_unsupported_codex_arguments(agent_args: list[str]) -> None:
     for argument in agent_args:
-        if argument in unsupported or any(argument.startswith(f"{name}=") for name in unsupported):
+        if argument in CODEX_UNSUPPORTED_ARGUMENTS or any(
+            argument.startswith(f"{name}=") for name in CODEX_UNSUPPORTED_ARGUMENTS
+        ):
             raise SystemExit(f"golem: Codex argument is not supported: {argument}")
     for value in codex_config_values(agent_args):
         if codex_config_key(value) in {"model_provider", "forced_login_method"}:
             raise SystemExit(f"golem: Codex argument is not supported: {value}")
+
+
+def reject_invalid_worktree_name(name: str) -> None:
+    if len(name) > MAX_WORKTREE_NAME_LENGTH:
+        raise SystemExit(
+            "golem: Invalid worktree name: must be "
+            f"{MAX_WORKTREE_NAME_LENGTH} characters or fewer (got {len(name)})"
+        )
+    for segment in name.split("/"):
+        if segment in {".", ".."}:
+            raise SystemExit(
+                f'golem: Invalid worktree name "{name}": must not contain "." or ".." path segments'
+            )
+        if segment.lower().rstrip(".") == ".git":
+            raise SystemExit(
+                f'golem: Invalid worktree name "{name}": "{segment}" is a reserved git directory name'
+            )
+        if not WORKTREE_NAME_SEGMENT_PATTERN.fullmatch(segment):
+            raise SystemExit(
+                f'golem: Invalid worktree name "{name}": each "/"-separated segment must be '
+                "non-empty and contain only letters, digits, dots, underscores, and dashes"
+            )
 
 
 def codex_event_message(event: dict[str, object]) -> str | None:
@@ -108,7 +133,7 @@ def codex_command(task: ledger.Task) -> tuple[list[str], str]:
         "exec",
         "--json",
         "--skip-git-repo-check",
-        *agent_args,
+        *common.parsed_worktree_arguments(agent_args).other_args,
         *default_args,
         *CODEX_PROVIDER_ARGUMENTS,
     ]
@@ -122,6 +147,8 @@ def codex_command(task: ledger.Task) -> tuple[list[str], str]:
 
 @dataclass
 class CodexEventState:
+    thread_id: str | None = None
+    model: str | None = None
     last_agent_message: str | None = None
     failed_message: str | None = None
     last_error_message: str | None = None
@@ -151,18 +178,52 @@ def codex_item_progress(item: dict[str, object]) -> str | None:
     return None
 
 
+def rollout_model(rollout_paths: list[Path]) -> str | None:
+    latest_model = None
+    for path in sorted(rollout_paths):
+        try:
+            lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            continue
+        for line in (line for line in lines if "turn_context" in line):
+            with suppress(json.JSONDecodeError):
+                entry = ledger.json_object(ledger.parse_json(line)) or {}
+                payload = ledger.json_object(entry.get("payload")) or {}
+                model = payload.get("model")
+                if entry.get("type") == "turn_context" and isinstance(model, str):
+                    latest_model = model
+    return latest_model
+
+
+def record_rollout_model(
+    task_id: str, task: ledger.Task, thread_id: str, state: CodexEventState
+) -> None:
+    model = rollout_model(session_transcript_paths(task, thread_id))
+    if model is not None and model != state.model:
+        common.record_session_field(task_id, task["session_id"], "model", model)
+        state.model = model
+
+
 def update_codex_event_state(
     event: dict[str, object],
     task_id: str,
-    session_id: str,
+    task: ledger.Task,
     state: CodexEventState,
     record_progress: Callable[[str], None],
+    start_thread_naming: Callable[[str], None] | None,
 ) -> None:
+    session_id = task["session_id"]
     event_type = event.get("type")
     if event_type == "thread.started":
         thread_id = event.get("thread_id")
         if isinstance(thread_id, str):
+            state.thread_id = thread_id
             common.record_session_field(task_id, session_id, "thread_id", thread_id)
+            if start_thread_naming is not None:
+                start_thread_naming(thread_id)
+        return
+    if event_type in {"turn.started", "turn.completed"} and state.thread_id is not None:
+        record_rollout_model(task_id, task, state.thread_id, state)
         return
     if event_type == "item.completed":
         item = event.get("item")
@@ -187,10 +248,11 @@ def update_codex_event_state(
 def read_codex_events(
     process: subprocess.Popen[str],
     task_id: str,
-    session_id: str,
+    task: ledger.Task,
     record_progress: Callable[[str], None],
+    start_thread_naming: Callable[[str], None] | None,
 ) -> CodexEventState:
-    state = CodexEventState()
+    state = CodexEventState(thread_id=conversation_id(task), model=task.get("model"))
     output = cast("io.TextIOWrapper", process.stdout)
     try:
         for line in output:
@@ -200,7 +262,12 @@ def read_codex_events(
                 continue
             if isinstance(event, dict):
                 update_codex_event_state(
-                    cast("dict[str, object]", event), task_id, session_id, state, record_progress
+                    cast("dict[str, object]", event),
+                    task_id,
+                    task,
+                    state,
+                    record_progress,
+                    start_thread_naming,
                 )
     finally:
         output.close()
@@ -218,9 +285,21 @@ def run_codex(
             return 1, str(error), False
         if error := task_directories.prepare_worktree(task_id, task):
             return 1, error, False
-        if common.is_usage_limit_resume(task) and not isinstance(task.get("thread_id"), str):
+        is_resume = common.is_usage_limit_resume(task)
+        if is_resume and not isinstance(task.get("thread_id"), str):
             return 1, "golem: task has no Codex conversation", False
         command, prompt = codex_command(task)
+        naming_workers: list[threading.Thread] = []
+
+        def start_thread_naming(thread_id: str) -> None:
+            naming_worker = threading.Thread(
+                target=name_codex_thread,
+                args=(thread_id, ledger.task_name(task_id, task), spawn.task_environment(task)),
+                daemon=True,
+            )
+            naming_worker.start()
+            naming_workers.append(naming_worker)
+
         process = subprocess.Popen(
             command,
             cwd=ledger.task_directory(task),
@@ -241,8 +320,16 @@ def run_codex(
                 with suppress(BrokenPipeError):
                     standard_input.close()
             try:
-                event_state = read_codex_events(process, task_id, session_id, record_progress)
+                event_state = read_codex_events(
+                    process,
+                    task_id,
+                    task,
+                    record_progress,
+                    None if is_resume else start_thread_naming,
+                )
                 returncode = process.wait()
+                for naming_worker in naming_workers:
+                    naming_worker.join()
             except BaseException:
                 process.kill()
                 process.wait()
@@ -269,12 +356,15 @@ def run(
 
 
 def validate_run_arguments(agent_args: list[str]) -> None:
-    reject_unsupported_codex_arguments(agent_args, is_run=True)
+    reject_unsupported_codex_arguments(agent_args)
+    worktree_name = common.parsed_worktree_arguments(agent_args).name
+    if worktree_name is not None:
+        reject_invalid_worktree_name(worktree_name)
     require_codex_subscription(os.environ.copy())
 
 
 def validate_resume_arguments(agent_args: list[str]) -> None:
-    reject_unsupported_codex_arguments(agent_args, is_run=False)
+    reject_unsupported_codex_arguments(agent_args)
     require_codex_subscription(os.environ.copy())
 
 
@@ -296,16 +386,20 @@ def transcript_paths(task: ledger.Task) -> list[Path]:
     return [] if thread_id is None else session_transcript_paths(task, thread_id)
 
 
-def codex_app_server_requests(*, has_rate_limits: bool) -> AppServerRequests:
-    requests: AppServerRequests = [
+def codex_app_server_requests(requests: AppServerRequests) -> AppServerRequests:
+    return [
         {
             "id": 1,
             "method": "initialize",
             "params": {"clientInfo": {"name": "golem", "version": "0.1.0"}},
         },
         {"method": "initialized"},
-        {"id": 2, "method": "account/read", "params": {}},
+        *requests,
     ]
+
+
+def codex_account_requests(*, has_rate_limits: bool) -> AppServerRequests:
+    requests: AppServerRequests = [{"id": 2, "method": "account/read", "params": {}}]
     if has_rate_limits:
         requests.append({"id": 3, "method": "account/rateLimits/read"})
     return requests
@@ -347,7 +441,7 @@ def validate_codex_app_server(
 
 
 def codex_app_server_responses(
-    environment: dict[str, str], *, has_rate_limits: bool
+    environment: dict[str, str], requests: AppServerRequests
 ) -> AppServerResponses:
     process: subprocess.Popen[str] | None = None
     response_reader: threading.Thread | None = None
@@ -370,11 +464,13 @@ def codex_app_server_responses(
             daemon=True,
         )
         response_reader.start()
-        requests = codex_app_server_requests(has_rate_limits=has_rate_limits)
-        standard_input.write("".join(json.dumps(request) + "\n" for request in requests))
+        session_requests = codex_app_server_requests(requests)
+        standard_input.write("".join(json.dumps(request) + "\n" for request in session_requests))
         standard_input.flush()
         responses: AppServerResponses = {}
-        required_ids = {request["id"] for request in requests if isinstance(request.get("id"), int)}
+        required_ids = {
+            request["id"] for request in session_requests if isinstance(request.get("id"), int)
+        }
         deadline = time.monotonic() + common.USAGE_TIMEOUT_SECONDS
         while required_ids - responses.keys():
             response = codex_app_server_response(response_lines, deadline)
@@ -407,6 +503,18 @@ def codex_app_server_responses(
             standard_output.close()
 
 
+def name_codex_thread(thread_id: str, name: str, environment: dict[str, str]) -> None:
+    request: ledger.JsonObject = {
+        "id": 2,
+        "method": "thread/name/set",
+        "params": {"threadId": thread_id, "name": name},
+    }
+    try:
+        codex_app_server_responses(environment, [request])
+    except SystemExit:
+        print(f"golem: warning: could not name Codex thread {thread_id}", file=sys.stderr)
+
+
 def validate_codex_subscription(responses: AppServerResponses) -> None:
     account_result = responses[2]["result"]
     if not isinstance(account_result, dict):
@@ -423,11 +531,15 @@ def validate_codex_subscription(responses: AppServerResponses) -> None:
 
 
 def require_codex_subscription(environment: dict[str, str]) -> None:
-    validate_codex_subscription(codex_app_server_responses(environment, has_rate_limits=False))
+    validate_codex_subscription(
+        codex_app_server_responses(environment, codex_account_requests(has_rate_limits=False))
+    )
 
 
 def codex_rate_limits(environment: dict[str, str]) -> ledger.JsonObject:
-    responses = codex_app_server_responses(environment, has_rate_limits=True)
+    responses = codex_app_server_responses(
+        environment, codex_account_requests(has_rate_limits=True)
+    )
     validate_codex_subscription(responses)
     rate_limits_result = responses[3]["result"]
     rate_limits_fields = (

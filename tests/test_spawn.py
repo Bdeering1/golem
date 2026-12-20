@@ -1,3 +1,4 @@
+import os
 import subprocess
 import sys
 
@@ -65,11 +66,28 @@ def test_starting_an_executor_does_not_hold_the_callers_output(
         f"spawn.start_task_executor({support.TASK_ID!r}, ledger.load_tasks()[{support.TASK_ID!r}])"
     )
 
-    try:
-        spawn.subprocess.run(
-            [sys.executable, "-c", start_executor], capture_output=True, check=True, timeout=10
+    stdout_read, stdout_write = os.pipe()
+    stderr_read, stderr_write = os.pipe()
+    spawn.subprocess.run(
+        [sys.executable, "-c", start_executor], stdout=stdout_write, stderr=stderr_write, check=True
+    )
+    os.close(stdout_write)
+    os.close(stderr_write)
+    held_outputs = []
+    for output in (stdout_read, stderr_read):
+        os.set_blocking(output, False)
+        try:
+            os.read(output, 1)
+        except BlockingIOError:
+            held_outputs.append(output)
+        os.close(output)
+    hold_path.unlink()
+    support.wait_until(
+        lambda: (
+            support.read_task(ledger_path)["status"]
+            in (ledger.STATUS_FINISHED, ledger.STATUS_FAILED)
         )
-    finally:
-        hold_path.unlink()
+    )
 
-    support.wait_until(lambda: support.read_task(ledger_path)["status"] == ledger.STATUS_FINISHED)
+    assert not held_outputs
+    assert support.read_task(ledger_path)["status"] == ledger.STATUS_FINISHED

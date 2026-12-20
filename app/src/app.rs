@@ -112,7 +112,7 @@ const PALETTE_FADE_HEIGHT: f32 = 22.0;
 const DETAIL_FADE_HEIGHT: f32 = 32.0;
 const NOTHING_NEEDS_YOU_TEXT: &str = "Nothing needs you right now";
 const GOLEM_MISSING_TEXT: &str = "Still looking for golem";
-const TERMINAL_BACKENDS: [&str; 2] = ["claude", "codex"];
+const TERMINAL_BACKENDS: [&str; 2] = [ledger::BACKEND_CLAUDE, ledger::BACKEND_CODEX];
 const FILLED_KEYCAP_BACKGROUND: u32 = 0x00000030;
 const KEY_ESCAPE: &str = "escape";
 const KEY_ENTER: &str = "enter";
@@ -239,7 +239,7 @@ pub struct BoardView {
     is_follow_paused: bool,
     /// The activity shown when Follow paused; it stays put while new lines arrive.
     paused_lines: Vec<String>,
-    is_showing_fields: bool,
+    is_session_open: bool,
     /// Clamped sections the user expanded, by toggle id; E expands or collapses all of them.
     expanded_sections: HashSet<&'static str>,
     /// Activity items, by index, whose folded tool calls were opened in place.
@@ -441,7 +441,7 @@ impl BoardView {
             is_following: false,
             is_follow_paused: false,
             paused_lines: Vec::new(),
-            is_showing_fields: false,
+            is_session_open: false,
             expanded_sections: HashSet::new(),
             expanded_folds: HashSet::new(),
             shown_root_id: None,
@@ -480,7 +480,8 @@ impl BoardView {
                     let items = self.palette_items();
                     items.get(palette.index).map(|item| item.command)
                 });
-                let snapshot = board::board_snapshot(tasks, Local::now());
+                let snapshot =
+                    board::board_snapshot(tasks, ledger::load_account_emails(), Local::now());
                 let previous = std::mem::replace(&mut self.snapshot, snapshot);
                 self.note_changes(&previous, cx);
                 self.keep_selection_position(selected_index);
@@ -1096,12 +1097,12 @@ impl BoardView {
 
     /// Follow shows only the log, so revealing session info also leaves Follow.
     fn toggle_session(&mut self, cx: &mut Context<Self>) {
-        self.is_showing_fields = !self.is_showing_fields || !self.is_expanded || self.is_following;
+        self.is_session_open = !self.is_session_open || !self.is_expanded || self.is_following;
         self.is_following = false;
         if !self.is_expanded {
             self.set_expanded(true, cx);
         }
-        if self.is_showing_fields {
+        if self.is_session_open {
             self.detail_scroll.scroll_to_bottom();
         }
     }
@@ -1658,7 +1659,7 @@ impl BoardView {
             } else {
                 "Show details"
             };
-            let session_label = if self.is_showing_fields && self.is_expanded {
+            let session_label = if self.is_session_open && self.is_expanded {
                 "Hide session info"
             } else {
                 "Show session info"
@@ -2817,12 +2818,12 @@ impl BoardView {
                     linear_color_stop(backing, 1.),
                 )))
                 .child(div().h_full().flex().items_center().bg(backing).child(
-                    Self::quick_action_button(action, &row.root_id, false, false, theme, cx),
+                    Self::quick_action_button(action, &row.root_id, false, theme, cx),
                 ))
         });
-        let quick_action = quick_action.filter(|_| is_selected).map(|action| {
-            Self::quick_action_button(action, &row.root_id, true, self.is_typing(), theme, cx)
-        });
+        let quick_action = quick_action
+            .filter(|_| is_selected)
+            .map(|action| Self::quick_action_button(action, &row.root_id, true, theme, cx));
         div()
             .id(card_id.clone())
             .group(card_id)
@@ -2935,32 +2936,25 @@ impl BoardView {
     }
 
     /// A card's primary action in the collapsed panel, so it runs without opening details.
-    /// Only the selected card's button shows its key, since keys act on the selection.
     fn quick_action_button(
         action: Action,
         root_id: &str,
-        has_key: bool,
-        is_key_hidden: bool,
+        is_selected: bool,
         theme: &Theme,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) -> Stateful<Div> {
         let root_id = root_id.to_string();
         div()
             .id(SharedString::from(format!("quick-action-{root_id}")))
             .flex_none()
             .flex()
             .items_center()
-            .gap(px(5.))
             .h(px(20.))
             .my(px(-2.))
-            .map(|this| match (has_key, is_key_hidden) {
-                (true, false) => this.pl(px(8.)).pr(px(3.)),
-                (true, true) => this.px(px((8. + 5. + KEYCAP_WIDTH + 3.) / 2.)),
-                (false, _) => this.px(px(8.)),
-            })
+            .px(px(8.))
             .rounded(px(5.))
             // Filled blue means the keys act here, so a hovered card's action is only tinted.
-            .map(|this| match has_key {
+            .map(|this| match is_selected {
                 true => this.bg(theme.accent_fill).text_color(theme.on_accent),
                 false => this.bg(theme.accent_soft).text_color(theme.accent),
             })
@@ -2973,15 +2967,6 @@ impl BoardView {
                 this.request(action, cx);
             }))
             .child(action.label())
-            .when(has_key && !is_key_hidden, |this| {
-                this.child(
-                    kbd(&key_label(action), theme)
-                        .h(px(14.))
-                        .bg(gpui::rgba(FILLED_KEYCAP_BACKGROUND))
-                        .text_color(theme.on_accent),
-                )
-            })
-            .into_any_element()
     }
 
     fn render_list(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
@@ -3172,13 +3157,11 @@ impl BoardView {
         let chain = self.render_chain(row, theme);
         let prompt = self.render_prompt(&task, theme, cx);
         let activity = self.render_activity(row, theme, cx);
-        let session = self
-            .is_showing_fields
-            .then(|| self.render_session(row, now, theme, cx));
+        let session = self.render_session(row, now, theme, cx);
         let sections = if self.is_following {
             vec![Some(activity)]
         } else if row.status == Status::Running {
-            vec![Some(activity), prompt, chain, session]
+            vec![Some(activity), prompt, chain, Some(session)]
         } else {
             vec![
                 result,
@@ -3186,7 +3169,7 @@ impl BoardView {
                 prompt,
                 chain,
                 Some(activity),
-                session,
+                Some(session),
             ]
         };
         body.extend(sections.into_iter().flatten());
@@ -3502,6 +3485,36 @@ impl BoardView {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let is_open = self.is_session_open;
+        let chevron = icon(theme::ICON_CHEVRON, 8., theme.text_3).when(is_open, |this| {
+            this.with_transformation(Transformation::rotate(radians(FRAC_PI_2)))
+        });
+        let heading = div()
+            .id("session-heading")
+            .self_start()
+            .flex()
+            .items_center()
+            .gap(px(5.))
+            .mx(px(-4.))
+            .px(px(4.))
+            .py(px(2.))
+            .rounded(px(5.))
+            .hover(|style| style.bg(theme.hover))
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                this.toggle_session(cx);
+                cx.notify();
+            }))
+            .child(Self::section_title("Session info", theme))
+            .child(chevron);
+        let section = div()
+            .flex()
+            .flex_col()
+            .gap(px(3.))
+            .mb(px(12.))
+            .child(heading);
+        if !is_open {
+            return section.into_any_element();
+        }
         let mut grid = div().flex().flex_col().gap(px(4.)).text_size(px(12.5));
         let task = &self.snapshot.tasks[&row.task_id];
         let is_gate_in_callout = task.gate_stop_reason.is_some();
@@ -3534,9 +3547,7 @@ impl BoardView {
                     }),
             );
         }
-        Self::section("Session", theme)
-            .child(grid)
-            .into_any_element()
+        section.child(grid).into_any_element()
     }
 
     fn render_activity(&mut self, row: &Row, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
@@ -3920,22 +3931,12 @@ impl BoardView {
             } else {
                 (theme.fill, theme.text)
             };
-            let has_key = is_primary;
-            let key_chip = kbd(&key_label(action), theme).when(is_primary, |this| {
-                this.bg(gpui::rgba(FILLED_KEYCAP_BACKGROUND))
-                    .text_color(theme.on_accent)
-            });
             div()
                 .id(action.label())
                 .flex()
                 .items_center()
-                .gap(px(7.))
                 .h(px(26.))
-                .map(|this| match (has_key, self.is_typing()) {
-                    (true, false) => this.pl(px(10.)).pr(px(6.)),
-                    (true, true) => this.px(px((10. + 7. + KEYCAP_WIDTH + 6.) / 2.)),
-                    (false, _) => this.px(px(10.)),
-                })
+                .px(px(10.))
                 .rounded(px(7.))
                 .bg(background)
                 .text_color(foreground)
@@ -3954,7 +3955,6 @@ impl BoardView {
                 })
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.request(action, cx)))
                 .child(label)
-                .when(has_key && !self.is_typing(), |this| this.child(key_chip))
         });
         div()
             .flex_1()

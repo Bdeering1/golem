@@ -23,6 +23,9 @@ class UsageWindowRecord(TypedDict):
     error: NotRequired[str]
 
 
+type UsageWindowRecords = dict[str, UsageWindowRecord]
+
+
 class UsageWindowEntry(NamedTuple):
     backend_id: str
     account: tuple[int, accounts.Account] | None
@@ -166,7 +169,7 @@ def open_due_usage_windows(
     window_entries: list[UsageWindowEntry], environment: dict[str, str], now: datetime
 ) -> None:
     state_path = usage_window_state_path()
-    records = cast("dict[str, UsageWindowRecord]", ledger.load_json(state_path))
+    records = cast("UsageWindowRecords", ledger.load_state_file(state_path))
     original_records_text = json.dumps(records)
     for entry in window_entries:
         backend = registry.USAGE_BACKENDS[entry.backend_id]
@@ -202,6 +205,8 @@ def open_due_usage_windows(
                 records[key] = {"date": occurrence_date, "is_settled": True}
                 continue
             print(f"golem: could not open {label}: {error}", file=sys.stderr)
-            records[key] = {"date": occurrence_date, "is_settled": False, "error": error}
+            # Rewriting the record for a new error text would wake the launch agent to retry at once.
+            if record is None:
+                records[key] = {"date": occurrence_date, "is_settled": False, "error": error}
     if json.dumps(records) != original_records_text:
         ledger.save_json(state_path, records)

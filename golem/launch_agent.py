@@ -1,3 +1,4 @@
+import functools
 import os
 import plistlib
 import shutil
@@ -10,23 +11,29 @@ from pathlib import Path
 
 from golem import (
     chains,
+    config,
     display,
+    file_changes,
+    idle_cpus,
     ledger,
     locks,
     notifications,
     progress_log,
     spawn,
+    start_queue,
     t3_code,
     thread_settling,
     usage_windows,
+    working_threads,
 )
-from golem.backends import claude_hooks
-from golem.worktrees import branch_pull_requests, task_directories, worktree_cleanup
+from golem.backends import claude_hooks, t3
+from golem.worktrees import branch_pull_requests, worktree_cleanup
 
 LAUNCH_AGENT_ERROR = "golem: the agent is not installed or is out of date; run golem agent install"
 LAUNCH_AGENT_LABEL = "com.github.bdeering1.golem"
 LAUNCH_AGENT_INTERVAL_SECONDS = 300
-LAUNCH_AGENT_POLL_SECONDS = 10
+LAUNCH_AGENT_CHECK_SECONDS = 30
+ABANDONED_TASK_REASON = "golem stopped before the task finished"
 
 
 def launch_agent_plist_path() -> Path:
@@ -114,19 +121,51 @@ def wake_launch_agent_and_report(task_id: str, when: datetime) -> int:
     return 0
 
 
-def is_known_directory_busy(tasks: ledger.Tasks, task: ledger.Task) -> bool:
-    recorded = task_directories.recorded_worktree(tasks, task)
-    if recorded is not None:
-        directory = recorded[0]
-    elif task_directories.is_worktree_left_to_agent(task):
-        directory = task["cwd"]
-    else:
-        return False
-    return locks.is_directory_busy(directory)
+def review_thread_ids(tasks: ledger.Tasks) -> dict[str, str]:
+    thread_ids: dict[str, str] = {}
+    for row in display.list_rows(tasks, datetime.now().astimezone().date()):
+        thread_id = tasks[row.task_id].get("t3_code_thread_id")
+        if row.column == display.COLUMN_REVIEW and thread_id is not None:
+            thread_ids[row.task_id] = thread_id
+    return thread_ids
+
+
+@functools.lru_cache(maxsize=1)
+def reused_token(_origin: str, _reissue_period: int) -> str:
+    return t3_code.issue_token()
+
+
+def working_thread_ids(thread_ids: dict[str, str]) -> dict[str, str]:
+    try:
+        origin = t3_code.server_origin()
+        # Wall-clock time, since monotonic time stops while the Mac sleeps and the token expires.
+        token = reused_token(origin, int(time.time() // t3.TOKEN_REISSUE_SECONDS))
+    except t3_code.T3_CODE_ERRORS:
+        return {}
+    working_ids: dict[str, str] = {}
+    for task_id, thread_id in thread_ids.items():
+        try:
+            if t3.is_agent_working(t3_code.thread_projection(origin, token, thread_id)):
+                working_ids[task_id] = thread_id
+        # A connection error would repeat for every other thread.
+        except t3_code.CONNECTION_ERRORS:
+            reused_token.cache_clear()
+            break
+        except t3_code.T3_CODE_ERRORS:
+            continue
+    return working_ids
+
+
+def measure_working_threads(*, is_t3_code_running: bool) -> None:
+    thread_ids = review_thread_ids(ledger.load_tasks()) if is_t3_code_running else {}
+    working_ids = working_thread_ids(thread_ids) if thread_ids else {}
+    working_threads.save_working_threads(working_ids, datetime.now(UTC))
 
 
 def run_launch_agent_pass() -> list[subprocess.Popen[bytes]]:
     rotate_agent_log()
+    is_t3_code_running = t3_code.is_running()
+    measure_working_threads(is_t3_code_running=is_t3_code_running)
     now = datetime.now(UTC)
     due_tasks: list[tuple[str, ledger.Task]] = []
     failed_tasks: list[tuple[str, ledger.Task]] = []
@@ -136,23 +175,27 @@ def run_launch_agent_pass() -> list[subprocess.Popen[bytes]]:
         ledger.remove_interrupted_ledger_writes()
         for task_id, task in tasks.items():
             if task["status"] == ledger.STATUS_RUNNING:
-                if locks.is_run_lock_free(task["session_id"]):
+                if not locks.is_run_lock_free(task["session_id"]):
+                    continue
+                if not t3.is_watch_resumable(task):
                     task["status"] = ledger.STATUS_FAILED
+                    task["result"] = ABANDONED_TASK_REASON
                     failed_tasks.append((task_id, task.copy()))
                     hook_directories |= claude_hooks.hook_affected_directories(tasks, task)
+                elif is_t3_code_running:
+                    due_tasks.append((task_id, task.copy()))
             elif (
-                task["status"] == ledger.STATUS_SCHEDULED
-                and (due_at := task.get("due_at")) is not None
-                and datetime.fromisoformat(due_at) <= now
-                and not is_known_directory_busy(tasks, task)
-            ) or (
-                chains.can_start_dependents(task)
-                and (dependent_ids := chains.waiting_dependent_ids(tasks, task_id))
-                and not chains.has_running_dependent(tasks, task_id)
-                and not is_known_directory_busy(tasks, tasks[dependent_ids[0]])
+                is_t3_code_running
+                and t3.is_waiting_for_answer(task)
                 and locks.is_run_lock_free(task["session_id"])
             ):
                 due_tasks.append((task_id, task.copy()))
+        candidates = start_queue.start_candidates(tasks, now)
+        hold = start_queue.start_hold(tasks, now) if candidates else None
+        start_queue.record_resource_holds(tasks, candidates, hold)
+        if candidates and hold is None:
+            executor_task_id = candidates[0].executor_task_id
+            due_tasks.append((executor_task_id, tasks[executor_task_id].copy()))
     for directory in hook_directories:
         claude_hooks.sync_hooks(directory)
     notifications.notify_failed_tasks(failed_tasks)
@@ -162,13 +205,25 @@ def run_launch_agent_pass() -> list[subprocess.Popen[bytes]]:
     return processes
 
 
+def is_waiting_for_t3_code(task: ledger.Task, *, is_t3_code_running: bool) -> bool:
+    return (
+        not is_t3_code_running
+        and t3.is_watch_resumable(task)
+        and locks.is_run_lock_free(task["session_id"])
+    )
+
+
 def has_pending_tasks(tasks: ledger.Tasks) -> bool:
+    is_t3_code_running = t3_code.is_running()
     return any(
-        task["status"] in {ledger.STATUS_SCHEDULED, ledger.STATUS_RUNNING}
+        task["status"] == ledger.STATUS_SCHEDULED
         or (
-            task["status"] == ledger.STATUS_WAITING
-            and (parent := tasks.get(task.get("after", ""))) is not None
-            and chains.can_start_dependents(parent)
+            task["status"] == ledger.STATUS_RUNNING
+            and not is_waiting_for_t3_code(task, is_t3_code_running=is_t3_code_running)
+        )
+        or (
+            chains.is_startable_dependent(tasks, task)
+            and not chains.has_running_dependent(tasks, task.get("after", ""))
         )
         for task in tasks.values()
     )
@@ -228,22 +283,45 @@ def agent_usage_window_entries(
         return []
 
 
+def refresh_chain_states_then_signal(refresh_done: threading.Event, done_writer: int) -> None:
+    try:
+        refresh_chain_states()
+    finally:
+        refresh_done.set()
+        os.close(done_writer)
+
+
+def report_invalid_running_task_cap() -> None:
+    try:
+        config.max_running_tasks()
+    except SystemExit as error:
+        print(error, file=sys.stderr)
+
+
 def run_launch_agent() -> int:
+    report_invalid_running_task_cap()
     window_environment = {**os.environ, **ledger.load_settings().get("agent_environment", {})}
     window_entries = agent_usage_window_entries(window_environment)
-    pull_request_refresh = threading.Thread(target=refresh_chain_states)
-    pull_request_refresh.start()
-    worktree_cleanup.auto_remove_worktrees()
-    processes = run_launch_agent_pass()
-    usage_windows.open_due_usage_windows(window_entries, window_environment, datetime.now(UTC))
-    while True:
-        if has_pending_tasks(ledger.load_tasks()):
-            time.sleep(LAUNCH_AGENT_POLL_SECONDS)
-        elif pull_request_refresh.is_alive():
-            # A wake while the agent still runs is dropped, so keep polling for queued tasks.
-            pull_request_refresh.join(LAUNCH_AGENT_POLL_SECONDS)
-        else:
-            return 0
-        processes = spawn.reap_finished_executors(processes)
-        processes.extend(run_launch_agent_pass())
+    refresh_done = threading.Event()
+    done_reader, done_writer = os.pipe()
+    with (
+        file_changes.directory_changes(ledger.state_directory()) as state_changes,
+        os.fdopen(done_reader, "rb") as refresh_done_file,
+    ):
+        file_changes.watch_once_readable(state_changes, refresh_done_file.fileno())
+        threading.Thread(
+            target=refresh_chain_states_then_signal, args=(refresh_done, done_writer)
+        ).start()
+        worktree_cleanup.auto_remove_worktrees()
+        cpu_window_start = idle_cpus.measure_idle_cpus(None)
+        processes = run_launch_agent_pass()
         usage_windows.open_due_usage_windows(window_entries, window_environment, datetime.now(UTC))
+        while has_pending_tasks(ledger.load_tasks()) or not refresh_done.is_set():
+            file_changes.wait_for_change(state_changes, LAUNCH_AGENT_CHECK_SECONDS)
+            cpu_window_start = idle_cpus.measure_idle_cpus(cpu_window_start)
+            processes = spawn.reap_finished_executors(processes)
+            processes.extend(run_launch_agent_pass())
+            usage_windows.open_due_usage_windows(
+                window_entries, window_environment, datetime.now(UTC)
+            )
+    return 0

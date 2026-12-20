@@ -2,10 +2,15 @@ import argparse
 import fcntl
 import json
 import os
+import shutil
 import tempfile
+from collections import defaultdict
 from contextlib import contextmanager
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, NotRequired, TypedDict, cast, get_args
+
+from golem import migrations
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator
@@ -42,6 +47,7 @@ CANCELLABLE_STATUSES = {
     STATUS_BLOCKED,
 }
 CHAIN_DONE_AGE_DAYS = 7
+MAX_MEASUREMENT_AGE = timedelta(seconds=90)
 ThreadState = Literal["unsettled", "settled", "archived", "deleted"]
 THREAD_STATE_UNSETTLED: ThreadState = "unsettled"
 THREAD_STATE_SETTLED: ThreadState = "settled"
@@ -50,6 +56,10 @@ THREAD_STATE_DELETED: ThreadState = "deleted"
 ThreadSettle = Literal["pending", "done"]
 THREAD_SETTLE_PENDING: ThreadSettle = "pending"
 THREAD_SETTLE_DONE: ThreadSettle = "done"
+ResourceHold = Literal["memory", "slot", "cpu"]
+RESOURCE_HOLD_MEMORY: ResourceHold = "memory"
+RESOURCE_HOLD_SLOT: ResourceHold = "slot"
+RESOURCE_HOLD_CPU: ResourceHold = "cpu"
 PullRequestState = Literal["open", "merged", "closed"]
 PULL_REQUEST_STATES: tuple[PullRequestState, ...] = get_args(PullRequestState)
 PULL_REQUEST_STATE_OPEN: PullRequestState = "open"
@@ -85,6 +95,7 @@ class Task(TypedDict):
     t3_code_thread_state: NotRequired[ThreadState]
     t3_code_thread_settle: NotRequired[ThreadSettle]
     native_session_id: NotRequired[str]
+    model: NotRequired[str]
     result: NotRequired[str]
     returncode: NotRequired[int]
     usage_limit_resume_count: NotRequired[int]
@@ -107,6 +118,7 @@ class Task(TypedDict):
     account: NotRequired[int]
     agent_pid: NotRequired[int]
     command_process_group: NotRequired[int]
+    resource_hold: NotRequired[ResourceHold]
 
 
 class WorktreeResource(TypedDict):
@@ -160,6 +172,7 @@ class Arguments(argparse.Namespace):
 type Tasks = dict[str, Task]
 type Worktrees = dict[str, WorktreeResource]
 type JsonObject = dict[str, object]
+type StateFiles = dict[str, JsonObject]
 
 
 def xdg_golem_directory(variable: str, fallback: Path) -> Path:
@@ -189,10 +202,84 @@ def settings_path() -> Path:
     return state_directory() / "settings.json"
 
 
+def state_version_path() -> Path:
+    return state_directory() / "state_version"
+
+
+def pending_migrations() -> list[Callable[[StateFiles], None]]:
+    path = state_version_path()
+    version = int(path.read_text(encoding="utf-8")) if path.exists() else 0
+    supported_version = len(migrations.MIGRATIONS)
+    if version > supported_version:
+        raise SystemExit(
+            f"golem: state version {version} is newer than this golem supports "
+            f"({supported_version}); update golem"
+        )
+    return migrations.MIGRATIONS[version:]
+
+
+def apply_migrations(pending: list[Callable[[StateFiles], None]]) -> None:
+    golem_state_directory = state_directory()
+    paths = list(golem_state_directory.glob("*.json"))
+    backup_directory = (
+        golem_state_directory / f"backup-v{len(migrations.MIGRATIONS) - len(pending)}"
+    )
+    if paths:
+        backup_directory.mkdir(exist_ok=True)
+    for path in paths:
+        shutil.copy2(path, backup_directory / path.name)
+    state_files = defaultdict[str, JsonObject](dict, {path.name: load_json(path) for path in paths})
+    original_texts = {name: json.dumps(contents) for name, contents in state_files.items()}
+    for migration in pending:
+        migration(state_files)
+    for name, contents in state_files.items():
+        if json.dumps(contents) != original_texts.get(name, json.dumps({})):
+            save_json(golem_state_directory / name, contents)
+    for name in original_texts.keys() - state_files.keys():
+        (golem_state_directory / name).unlink()
+    save_json(state_version_path(), len(migrations.MIGRATIONS))
+
+
+def migrate_state() -> None:
+    if not pending_migrations():
+        return
+    with ledger_lock():
+        if pending := pending_migrations():
+            apply_migrations(pending)
+
+
+def load_state_file(path: Path) -> JsonObject:
+    migrate_state()
+    return load_json(path)
+
+
 def load_json(path: Path) -> JsonObject:
     if not path.exists():
         return {}
     return cast("JsonObject", json.loads(path.read_text(encoding="utf-8")))
+
+
+def parse_json(text: str) -> object:
+    return cast("object", json.loads(text))
+
+
+def json_object(value: object) -> JsonObject | None:
+    return cast("JsonObject", value) if isinstance(value, dict) else None
+
+
+def recent_measurement(path: Path, now: datetime) -> JsonObject | None:
+    try:
+        result = json_object(parse_json(path.read_text(encoding="utf-8")))
+    except FileNotFoundError, ValueError:
+        return None
+    measured_at = None if result is None else result.get("measured_at")
+    if not isinstance(measured_at, str):
+        return None
+    try:
+        is_stale = abs(now - datetime.fromisoformat(measured_at)) > MAX_MEASUREMENT_AGE
+    except ValueError:
+        return None
+    return None if is_stale else result
 
 
 def ledger_temporary_prefix(task_ledger_path: Path) -> str:
@@ -200,15 +287,15 @@ def ledger_temporary_prefix(task_ledger_path: Path) -> str:
 
 
 def load_tasks() -> Tasks:
-    return cast("Tasks", load_json(ledger_path()))
+    return cast("Tasks", load_state_file(ledger_path()))
 
 
 def load_worktrees() -> Worktrees:
-    return cast("Worktrees", load_json(worktree_ledger_path()))
+    return cast("Worktrees", load_state_file(worktree_ledger_path()))
 
 
 def load_settings() -> Settings:
-    return cast("Settings", load_json(settings_path()))
+    return cast("Settings", load_state_file(settings_path()))
 
 
 def save_json(path: Path, value: object) -> None:
@@ -237,11 +324,18 @@ def save_settings(settings: Settings) -> None:
 
 
 @contextmanager
-def locked_ledger() -> Generator[tuple[Tasks, Worktrees]]:
+def ledger_lock() -> Generator[None]:
     lock_path = ledger_path().with_suffix(".lock")
     lock_path.touch(exist_ok=True)
     with lock_path.open("r+", encoding="utf-8") as lock_file:
         fcntl.flock(lock_file, fcntl.LOCK_EX)
+        yield
+
+
+@contextmanager
+def locked_ledger() -> Generator[tuple[Tasks, Worktrees]]:
+    migrate_state()
+    with ledger_lock():
         tasks = load_tasks()
         worktrees = load_worktrees()
         original_tasks_text = json.dumps(tasks)
@@ -278,6 +372,13 @@ def has_started(task: Task) -> bool:
     if task.get("status") == STATUS_CANCELLED:
         return "started_at" in task
     return task.get("status") not in NOT_STARTED_STATUSES
+
+
+def is_session_running(tasks: Tasks, task_id: str, session_id: str) -> bool:
+    task = tasks.get(task_id)
+    return (
+        task is not None and task["session_id"] == session_id and task["status"] == STATUS_RUNNING
+    )
 
 
 def is_cancellable(task: Task) -> bool:
