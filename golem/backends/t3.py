@@ -704,6 +704,8 @@ def run(
             record_progress,
             is_title_request_pending=is_new_thread,
         )
+        if is_new_thread:
+            watcher.previous_run_ordinal = 0
         watcher.skip_previous_items()
         returncode, stdout, stderr = send_message(task, thread_id, watcher, lock_file_descriptors)
         if returncode not in {0, EXIT_WAITING_FOR_ANSWER} and not t3_code.is_running():
