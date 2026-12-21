@@ -223,6 +223,27 @@ def test_sync_moves_account_only_entry_to_default_directory(add_account, claude_
     assert (claude_config_directory / "projects" / "session").is_dir()
 
 
+def test_sync_merges_folder_in_both_directories_keeping_default_copies(
+    add_account, claude_config_directory
+):
+    add_account()
+    shadow_path = accounts.account_directory(1) / "projects"
+    (shadow_path / "repo").mkdir(parents=True)
+    (shadow_path / "repo" / "account-session.jsonl").write_text("account", encoding="utf-8")
+    (shadow_path / "repo" / "MEMORY.md").write_text("account", encoding="utf-8")
+    (claude_config_directory / "projects" / "repo").mkdir(parents=True)
+    (claude_config_directory / "projects" / "repo" / "MEMORY.md").write_text(
+        "default", encoding="utf-8"
+    )
+
+    sync_account_links()
+
+    merged_folder = claude_config_directory / "projects" / "repo"
+    assert shadow_path.is_symlink()
+    assert (merged_folder / "account-session.jsonl").read_text(encoding="utf-8") == "account"
+    assert (merged_folder / "MEMORY.md").read_text(encoding="utf-8") == "default"
+
+
 def test_task_fails_on_entry_in_both_directories_but_remove_works(
     add_account, claude_config_directory, ledger_path
 ):

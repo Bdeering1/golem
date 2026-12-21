@@ -83,6 +83,20 @@ def recorded_folder_links(path: Path) -> set[str]:
     return {name for name, link_type in (link_types or {}).items() if link_type == FOLDER_LINK}
 
 
+def merge_folder(shadow_folder: Path, source_folder: Path) -> None:
+    for shadow_path in shadow_folder.iterdir():
+        source_path = source_folder / shadow_path.name
+        if not source_path.exists(follow_symlinks=False):
+            shutil.move(shadow_path, source_path)
+        elif shadow_path.is_dir(follow_symlinks=False) and source_path.is_dir():
+            merge_folder(shadow_path, source_path)
+        elif shadow_path.is_dir(follow_symlinks=False):
+            shutil.rmtree(shadow_path)
+        else:
+            shadow_path.unlink()
+    shadow_folder.rmdir()
+
+
 def link_shared_entries(source_directory: Path, number: int) -> None:
     if not source_directory.is_dir():
         return
@@ -101,6 +115,8 @@ def link_shared_entries(source_directory: Path, number: int) -> None:
         elif not source_path.exists(follow_symlinks=False):
             with suppress(FileNotFoundError):
                 shutil.move(shadow_path, source_path)
+        elif shadow_path.is_dir(follow_symlinks=False) and source_path.is_dir():
+            merge_folder(shadow_path, source_path)
         else:
             raise SystemExit(f"golem: {shadow_path} and {source_path} both exist; remove one")
     for source_path in source_directory.iterdir():
