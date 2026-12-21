@@ -55,7 +55,7 @@ def shell_command_outcome(
                 errors="replace",
                 process_group=0,
             )
-        except OSError as error:
+        except (OSError, SystemExit) as error:
             return str(error), ""
         with (
             process,

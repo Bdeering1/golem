@@ -137,16 +137,17 @@ def account_environment_without_link_sync(
     return environment
 
 
+def default_config_directory(environment: dict[str, str]) -> Path:
+    default_environment = account_environment_without_link_sync(environment, None)
+    return Path(default_environment.get(CONFIG_DIRECTORY_VARIABLE, str(Path.home() / ".claude")))
+
+
 def account_environment(environment: dict[str, str], account_number: int | None) -> dict[str, str]:
     shadow_environment = account_environment_without_link_sync(environment, account_number)
     if account_number is None:
         return shadow_environment
-    default_environment = account_environment_without_link_sync(environment, None)
-    source_directory = default_environment.get(
-        CONFIG_DIRECTORY_VARIABLE, str(Path.home() / ".claude")
-    )
     with ledger.file_lock(accounts_directory() / LINK_SYNC_LOCK_NAME):
-        link_shared_entries(Path(source_directory), account_number)
+        link_shared_entries(default_config_directory(environment), account_number)
     return shadow_environment
 
 
