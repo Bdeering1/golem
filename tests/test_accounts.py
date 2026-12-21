@@ -1,3 +1,6 @@
+import os
+import shutil
+
 import pytest
 
 from golem import accounts, cli, executor, ledger, t3_code
@@ -174,6 +177,77 @@ def test_start_links_new_entries_and_keeps_private_entries(
     assert support.WORK_EMAIL in (shadow_directory / support.CREDENTIALS).read_text(
         encoding="utf-8"
     )
+
+
+def sync_account_links():
+    return accounts.account_environment(os.environ.copy(), 1)
+
+
+def test_sync_removes_links_to_private_entries(add_account, claude_config_directory):
+    add_account()
+    shadow_directory = accounts.account_directory(1)
+    (claude_config_directory / "policy-limits.json.lock").write_text("", encoding="utf-8")
+    (shadow_directory / "remote-settings.json").symlink_to(
+        claude_config_directory / "settings.json"
+    )
+
+    sync_account_links()
+
+    assert not (shadow_directory / "policy-limits.json.lock").exists(follow_symlinks=False)
+    assert not (shadow_directory / "remote-settings.json").exists(follow_symlinks=False)
+
+
+@pytest.mark.parametrize("is_existing_link", [False, True], ids=["new-link", "existing-link"])
+def test_sync_recreates_removed_folder(add_account, claude_config_directory, is_existing_link):
+    add_account()
+    shadow_path = accounts.account_directory(1) / "skills"
+    (claude_config_directory / "skills").mkdir()
+    if is_existing_link:
+        shadow_path.symlink_to(claude_config_directory / "skills")
+    sync_account_links()
+    shutil.rmtree(claude_config_directory / "skills")
+
+    sync_account_links()
+
+    assert shadow_path.is_dir()
+
+
+def test_sync_leaves_broken_link_without_record(add_account, claude_config_directory):
+    add_account()
+    shadow_path = accounts.account_directory(1) / "skills"
+    shadow_path.symlink_to(claude_config_directory / "skills")
+
+    sync_account_links()
+
+    assert shadow_path.is_symlink()
+    assert not shadow_path.exists()
+
+
+def test_sync_moves_account_only_entry_to_default_directory(add_account, claude_config_directory):
+    add_account()
+    shadow_path = accounts.account_directory(1) / "projects"
+    (shadow_path / "session").mkdir(parents=True)
+
+    sync_account_links()
+
+    assert shadow_path.is_symlink()
+    assert (claude_config_directory / "projects" / "session").is_dir()
+
+
+def test_sync_refuses_entry_in_both_directories_but_remove_works(
+    add_account, claude_config_directory
+):
+    add_account()
+    shadow_path = accounts.account_directory(1) / "settings.json"
+    shadow_path.unlink()
+    shadow_path.write_text("{}", encoding="utf-8")
+
+    with pytest.raises(SystemExit) as error:
+        sync_account_links()
+
+    assert str(shadow_path) in str(error.value)
+    assert str(claude_config_directory / "settings.json") in str(error.value)
+    assert cli.main(["account", "remove", support.WORK_EMAIL]) == 0
 
 
 @pytest.mark.parametrize(

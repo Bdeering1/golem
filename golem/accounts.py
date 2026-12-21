@@ -13,11 +13,19 @@ from golem import ledger, t3_code
 
 CONFIG_DIRECTORY_VARIABLE = "CLAUDE_CONFIG_DIR"
 TOKEN_VARIABLES = ("CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY")
-PRIVATE_ENTRY_NAMES = frozenset(
-    {".claude.json", ".claude.json.lock", "backups", ".credentials.json"}
+PRIVATE_ENTRY_PREFIXES = (
+    ".claude.json",
+    "backups",
+    ".credentials.json",
+    "rm-guard",
+    ".last-update-result.json",
+    "mcp-needs-auth-cache.json",
+    "policy-limits.json",
+    "remote-settings.json",
 )
 DEFAULT_ACCOUNT_NUMBER = 0
 UNKNOWN = "unknown"
+FOLDER_LINK = "folder"
 CLAUDE_AUTH_COMMAND = ("claude", "auth")
 ACCOUNT_LABEL = "{email} ({org_name})"
 T3_INSTANCE_ID_TEMPLATE = "golem-claude-{number}"
@@ -58,18 +66,59 @@ def is_account_config_directory(path_text: str) -> bool:
     return Path(path_text).resolve().is_relative_to(accounts_directory().resolve())
 
 
-def link_missing_entries(source_directory: Path, shadow_directory: Path) -> None:
+def is_private_entry(name: str) -> bool:
+    return name.startswith(PRIVATE_ENTRY_PREFIXES)
+
+
+def folder_links_path(number: int) -> Path:
+    return accounts_directory() / f"{number}.folder-links.json"
+
+
+def recorded_folder_links(path: Path) -> set[str]:
+    try:
+        link_types = ledger.json_object(ledger.parse_json(path.read_text(encoding="utf-8")))
+    except FileNotFoundError:
+        return set()
+    return {name for name, link_type in (link_types or {}).items() if link_type == FOLDER_LINK}
+
+
+def link_shared_entries(source_directory: Path, number: int) -> None:
     if not source_directory.is_dir():
         return
+    shadow_directory = account_directory(number)
+    record_path = folder_links_path(number)
+    recorded_names = recorded_folder_links(record_path)
+    for shadow_path in shadow_directory.iterdir():
+        source_path = source_directory / shadow_path.name
+        if is_private_entry(shadow_path.name):
+            if shadow_path.is_symlink():
+                shadow_path.unlink()
+        elif shadow_path.is_symlink():
+            if shadow_path.name in recorded_names and not shadow_path.exists():
+                (shadow_directory / shadow_path.readlink()).mkdir(exist_ok=True)
+        elif source_path.exists(follow_symlinks=False):
+            raise SystemExit(f"golem: {shadow_path} and {source_path} both exist; remove one")
+        else:
+            shutil.move(shadow_path, source_path)
     for source_path in source_directory.iterdir():
         shadow_path = shadow_directory / source_path.name
-        if source_path.name in PRIVATE_ENTRY_NAMES or shadow_path.exists(follow_symlinks=False):
+        if is_private_entry(source_path.name) or shadow_path.exists(follow_symlinks=False):
             continue
         with suppress(FileExistsError):
             shadow_path.symlink_to(source_path)
+    # A broken link can't show whether its target was a folder, so golem records folder links.
+    folder_link_names = {
+        path.name
+        for path in shadow_directory.iterdir()
+        if path.is_symlink() and (path.is_dir() or path.name in recorded_names)
+    }
+    if folder_link_names != recorded_names:
+        ledger.save_json(record_path, dict.fromkeys(sorted(folder_link_names), FOLDER_LINK))
 
 
-def account_environment(environment: dict[str, str], account_number: int | None) -> dict[str, str]:
+def unlinked_account_environment(
+    environment: dict[str, str], account_number: int | None
+) -> dict[str, str]:
     environment = dict(environment)
     config_directory = environment.get(CONFIG_DIRECTORY_VARIABLE)
     if config_directory is not None and is_account_config_directory(config_directory):
@@ -79,12 +128,22 @@ def account_environment(environment: dict[str, str], account_number: int | None)
     shadow_directory = account_directory(account_number)
     if not shadow_directory.is_dir():
         raise SystemExit(f"golem: account {account_number} was removed")
-    source_directory = environment.get(CONFIG_DIRECTORY_VARIABLE, str(Path.home() / ".claude"))
-    link_missing_entries(Path(source_directory), shadow_directory)
     for name in TOKEN_VARIABLES:
         environment.pop(name, None)
     environment[CONFIG_DIRECTORY_VARIABLE] = str(shadow_directory)
     return environment
+
+
+def account_environment(environment: dict[str, str], account_number: int | None) -> dict[str, str]:
+    default_environment = unlinked_account_environment(environment, None)
+    if account_number is None:
+        return default_environment
+    shadow_environment = unlinked_account_environment(environment, account_number)
+    source_directory = default_environment.get(
+        CONFIG_DIRECTORY_VARIABLE, str(Path.home() / ".claude")
+    )
+    link_shared_entries(Path(source_directory), account_number)
+    return shadow_environment
 
 
 def t3_instance_id(number: int) -> str:
@@ -240,6 +299,7 @@ def add_account() -> int:
         account = sign_in_new_account(records, account_environment(os.environ.copy(), number))
     except BaseException:
         shutil.rmtree(directory, ignore_errors=True)
+        folder_links_path(number).unlink(missing_ok=True)
         raise
     records["accounts"][str(number)] = account
     records["next_number"] = number + 1
@@ -285,9 +345,10 @@ def remove_account(value: str) -> tuple[int, Account]:
         raise SystemExit(
             f"golem: T3 Code could not remove the account: {error}; the account was not removed"
         ) from error
-    if run_auth_logout(account_environment(os.environ.copy(), number)) != 0:
+    if run_auth_logout(unlinked_account_environment(os.environ.copy(), number)) != 0:
         raise SystemExit("golem: Claude logout failed; the account was not removed")
     shutil.rmtree(account_directory(number))
+    folder_links_path(number).unlink(missing_ok=True)
     records = load_account_records()
     account = records["accounts"].pop(str(number))
     ledger.save_json(account_records_path(), records)
