@@ -95,11 +95,14 @@ def link_shared_entries(source_directory: Path, number: int) -> None:
                 shadow_path.unlink()
         elif shadow_path.is_symlink():
             if shadow_path.name in recorded_names and not shadow_path.exists():
-                (shadow_directory / shadow_path.readlink()).mkdir(exist_ok=True)
-        elif source_path.exists(follow_symlinks=False):
+                with suppress(FileExistsError):
+                    (shadow_directory / shadow_path.readlink()).mkdir()
+        elif not source_path.exists(follow_symlinks=False):
+            with suppress(FileNotFoundError):
+                shutil.move(shadow_path, source_path)
+        # Another golem process may have just moved this entry and not linked it yet.
+        elif shadow_path.exists(follow_symlinks=False) and not shadow_path.is_symlink():
             raise SystemExit(f"golem: {shadow_path} and {source_path} both exist; remove one")
-        else:
-            shutil.move(shadow_path, source_path)
     for source_path in source_directory.iterdir():
         shadow_path = shadow_directory / source_path.name
         if is_private_entry(source_path.name) or shadow_path.exists(follow_symlinks=False):
