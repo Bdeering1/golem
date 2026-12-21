@@ -26,6 +26,7 @@ PRIVATE_ENTRY_PREFIXES = (
 DEFAULT_ACCOUNT_NUMBER = 0
 UNKNOWN = "unknown"
 FOLDER_LINK = "folder"
+LINK_SYNC_LOCK_NAME = "links.lock"
 CLAUDE_AUTH_COMMAND = ("claude", "auth")
 ACCOUNT_LABEL = "{email} ({org_name})"
 T3_INSTANCE_ID_TEMPLATE = "golem-claude-{number}"
@@ -77,7 +78,7 @@ def folder_links_path(number: int) -> Path:
 def recorded_folder_links(path: Path) -> set[str]:
     try:
         link_types = ledger.json_object(ledger.parse_json(path.read_text(encoding="utf-8")))
-    except FileNotFoundError:
+    except FileNotFoundError, ValueError:
         return set()
     return {name for name, link_type in (link_types or {}).items() if link_type == FOLDER_LINK}
 
@@ -100,8 +101,7 @@ def link_shared_entries(source_directory: Path, number: int) -> None:
         elif not source_path.exists(follow_symlinks=False):
             with suppress(FileNotFoundError):
                 shutil.move(shadow_path, source_path)
-        # Another golem process may have just moved this entry and not linked it yet.
-        elif shadow_path.exists(follow_symlinks=False) and not shadow_path.is_symlink():
+        else:
             raise SystemExit(f"golem: {shadow_path} and {source_path} both exist; remove one")
     for source_path in source_directory.iterdir():
         shadow_path = shadow_directory / source_path.name
@@ -119,7 +119,7 @@ def link_shared_entries(source_directory: Path, number: int) -> None:
         ledger.save_json(record_path, dict.fromkeys(sorted(folder_link_names), FOLDER_LINK))
 
 
-def unlinked_account_environment(
+def account_environment_without_link_sync(
     environment: dict[str, str], account_number: int | None
 ) -> dict[str, str]:
     environment = dict(environment)
@@ -138,14 +138,15 @@ def unlinked_account_environment(
 
 
 def account_environment(environment: dict[str, str], account_number: int | None) -> dict[str, str]:
-    default_environment = unlinked_account_environment(environment, None)
+    shadow_environment = account_environment_without_link_sync(environment, account_number)
     if account_number is None:
-        return default_environment
-    shadow_environment = unlinked_account_environment(environment, account_number)
+        return shadow_environment
+    default_environment = account_environment_without_link_sync(environment, None)
     source_directory = default_environment.get(
         CONFIG_DIRECTORY_VARIABLE, str(Path.home() / ".claude")
     )
-    link_shared_entries(Path(source_directory), account_number)
+    with ledger.file_lock(accounts_directory() / LINK_SYNC_LOCK_NAME):
+        link_shared_entries(Path(source_directory), account_number)
     return shadow_environment
 
 
@@ -348,7 +349,7 @@ def remove_account(value: str) -> tuple[int, Account]:
         raise SystemExit(
             f"golem: T3 Code could not remove the account: {error}; the account was not removed"
         ) from error
-    if run_auth_logout(unlinked_account_environment(os.environ.copy(), number)) != 0:
+    if run_auth_logout(account_environment_without_link_sync(os.environ.copy(), number)) != 0:
         raise SystemExit("golem: Claude logout failed; the account was not removed")
     shutil.rmtree(account_directory(number))
     folder_links_path(number).unlink(missing_ok=True)

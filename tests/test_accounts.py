@@ -212,17 +212,6 @@ def test_sync_recreates_removed_folder(add_account, claude_config_directory, is_
     assert shadow_path.is_dir()
 
 
-def test_sync_leaves_broken_link_without_record(add_account, claude_config_directory):
-    add_account()
-    shadow_path = accounts.account_directory(1) / "skills"
-    shadow_path.symlink_to(claude_config_directory / "skills")
-
-    sync_account_links()
-
-    assert shadow_path.is_symlink()
-    assert not shadow_path.exists()
-
-
 def test_sync_moves_account_only_entry_to_default_directory(add_account, claude_config_directory):
     add_account()
     shadow_path = accounts.account_directory(1) / "projects"
@@ -234,19 +223,21 @@ def test_sync_moves_account_only_entry_to_default_directory(add_account, claude_
     assert (claude_config_directory / "projects" / "session").is_dir()
 
 
-def test_sync_refuses_entry_in_both_directories_but_remove_works(
-    add_account, claude_config_directory
+def test_task_fails_on_entry_in_both_directories_but_remove_works(
+    add_account, claude_config_directory, ledger_path
 ):
     add_account()
     shadow_path = accounts.account_directory(1) / "settings.json"
     shadow_path.unlink()
     shadow_path.write_text("{}", encoding="utf-8")
+    support.write_task(ledger_path, ledger.STATUS_RUNNING, account=1)
 
-    with pytest.raises(SystemExit) as error:
-        sync_account_links()
+    executor.execute_task(support.TASK_ID, support.read_task(ledger_path), ())
 
-    assert str(shadow_path) in str(error.value)
-    assert str(claude_config_directory / "settings.json") in str(error.value)
+    task = support.read_task(ledger_path)
+    assert task["status"] == ledger.STATUS_FAILED
+    assert str(shadow_path) in task["result"]
+    assert str(claude_config_directory / "settings.json") in task["result"]
     assert cli.main(["account", "remove", support.WORK_EMAIL]) == 0
 
 
