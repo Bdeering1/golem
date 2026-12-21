@@ -233,6 +233,7 @@ class ThreadWatcher:
     run_items: dict[str, ledger.JsonObject] = field(default_factory=dict)
     recorded_item_ids: set[str] = field(default_factory=set)
     run_id: str | None = None
+    previous_run_ordinal: int | None = None
     is_title_request_pending: bool = False
 
     def current_token(self) -> str:
@@ -250,12 +251,23 @@ class ThreadWatcher:
             projection = self.projection()
             if ended_by is None:
                 self.previous_turn_count = len(json_objects(projection.get("providerTurns")))
+                latest_run = t3_code.latest_run(projection)
+                ordinal = 0 if latest_run is None else latest_run.get("ordinal")
+                self.previous_run_ordinal = ordinal if isinstance(ordinal, int) else None
             items = json_objects(projection.get("turnItems"))
             self.previous_item_ids = {
                 cast("str", item["id"])
                 for item in items
                 if ended_by is None or is_item_ended_by(item, ended_by)
             }
+
+    def is_run_after_message(self, run: ledger.JsonObject) -> bool:
+        ordinal = run.get("ordinal")
+        return (
+            self.previous_run_ordinal is not None
+            and isinstance(ordinal, int)
+            and ordinal > self.previous_run_ordinal
+        )
 
     def poll(self) -> ledger.JsonObject | None:
         with suppress(*t3_code.T3_CODE_ERRORS):
@@ -579,7 +591,12 @@ def latest_run_outcome(
 ) -> common.RunOutcome | None:
     if run is None:
         return outcome
-    if outcome is not None and (watcher.run_id is None or run.get("id") == watcher.run_id):
+    is_send_outcome_final = (
+        run.get("id") == watcher.run_id
+        if watcher.run_id is not None
+        else not watcher.is_run_after_message(run)
+    )
+    if outcome is not None and is_send_outcome_final:
         return outcome
     watcher.run_id = cast("str | None", run.get("id"))
     if run.get("status") == COMPLETED_STATUS:
@@ -687,6 +704,8 @@ def run(
             record_progress,
             is_title_request_pending=is_new_thread,
         )
+        if is_new_thread:
+            watcher.previous_run_ordinal = 0
         watcher.skip_previous_items()
         returncode, stdout, stderr = send_message(task, thread_id, watcher, lock_file_descriptors)
         if returncode not in {0, EXIT_WAITING_FOR_ANSWER} and not t3_code.is_running():

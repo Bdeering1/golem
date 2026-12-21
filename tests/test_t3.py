@@ -117,8 +117,10 @@ def projection(*items: object, runs=(), sessions=(), turns=()):
     }
 
 
-def write_send_result(server, exit_code, *, reply=None, error=None):
-    output = {"threadId": "thread", "runId": "run", "status": "", "reply": reply, "error": error}
+def write_send_result(
+    server, exit_code, *, reply=None, error=None, run_id: str | None = FIRST_RUN_ID
+):
+    output = {"threadId": "thread", "runId": run_id, "status": "", "reply": reply, "error": error}
     (server.home / "send-output").write_text(json.dumps(output), encoding="utf-8")
     (server.home / "send-exit").write_text(str(exit_code), encoding="utf-8")
 
@@ -305,6 +307,47 @@ def test_failed_run_fails_task_with_t3_code_error(t3_server, ledger_path):
 
     assert task["status"] == ledger.STATUS_FAILED
     assert task["result"] == "Claude Agent CLI was not found on PATH"
+
+
+UNREACHABLE_SERVER_ERROR = "Could not reach the T3 Code server. fetch failed"
+
+
+@pytest.mark.parametrize(
+    ("previous_projection", "runs", "expected_status", "expected_result"),
+    [
+        pytest.param(
+            projection(), [FIRST_RUN_ENDED], ledger.STATUS_FINISHED, T3_REPLY, id="message-run"
+        ),
+        pytest.param(
+            projection(runs=[FIRST_RUN_ENDED]),
+            [FIRST_RUN_ENDED],
+            ledger.STATUS_FAILED,
+            UNREACHABLE_SERVER_ERROR,
+            id="only-earlier-run",
+        ),
+        pytest.param(projection(), [], ledger.STATUS_FAILED, UNREACHABLE_SERVER_ERROR, id="no-run"),
+        pytest.param(
+            t3_code.T3CodeError("projection read failed"),
+            [FIRST_RUN_ENDED],
+            ledger.STATUS_FINISHED,
+            T3_REPLY,
+            id="new-thread-unread-before-send",
+        ),
+    ],
+)
+def test_send_failing_without_run_id_takes_outcome_from_message_run(
+    t3_server, ledger_path, previous_projection, runs, expected_status, expected_result
+):
+    t3_server.projections[:] = [
+        previous_projection,
+        projection(MESSAGE_ITEM, runs=runs, sessions=[READY_SESSION]),
+    ]
+    write_send_result(t3_server, 1, error=UNREACHABLE_SERVER_ERROR, run_id=None)
+
+    task = run_t3_task(ledger_path)
+
+    assert task["status"] == expected_status
+    assert task["result"] == expected_result
 
 
 def question_projection(*items: object, run_status="waiting", is_pending=True):
