@@ -233,6 +233,7 @@ class ThreadWatcher:
     run_items: dict[str, ledger.JsonObject] = field(default_factory=dict)
     recorded_item_ids: set[str] = field(default_factory=set)
     run_id: str | None = None
+    previous_run_ordinal: int | None = None
     is_title_request_pending: bool = False
 
     def current_token(self) -> str:
@@ -250,6 +251,9 @@ class ThreadWatcher:
             projection = self.projection()
             if ended_by is None:
                 self.previous_turn_count = len(json_objects(projection.get("providerTurns")))
+                latest_run = t3_code.latest_run(projection)
+                ordinal = 0 if latest_run is None else latest_run.get("ordinal")
+                self.previous_run_ordinal = ordinal if isinstance(ordinal, int) else None
             items = json_objects(projection.get("turnItems"))
             self.previous_item_ids = {
                 cast("str", item["id"])
@@ -571,6 +575,15 @@ def last_reply(projection: ledger.JsonObject, run: ledger.JsonObject | None) -> 
     return next((reply for reply in reversed(replies) if reply is not None), None)
 
 
+def is_run_after_message(run: ledger.JsonObject, watcher: ThreadWatcher) -> bool:
+    ordinal = run.get("ordinal")
+    return (
+        watcher.previous_run_ordinal is not None
+        and isinstance(ordinal, int)
+        and ordinal > watcher.previous_run_ordinal
+    )
+
+
 def latest_run_outcome(
     outcome: common.RunOutcome | None,
     projection: ledger.JsonObject,
@@ -579,7 +592,12 @@ def latest_run_outcome(
 ) -> common.RunOutcome | None:
     if run is None:
         return outcome
-    if outcome is not None and (watcher.run_id is None or run.get("id") == watcher.run_id):
+    is_send_outcome_final = (
+        run.get("id") == watcher.run_id
+        if watcher.run_id is not None
+        else not is_run_after_message(run, watcher)
+    )
+    if outcome is not None and is_send_outcome_final:
         return outcome
     watcher.run_id = cast("str | None", run.get("id"))
     if run.get("status") == COMPLETED_STATUS:
