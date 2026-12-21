@@ -261,6 +261,14 @@ class ThreadWatcher:
                 if ended_by is None or is_item_ended_by(item, ended_by)
             }
 
+    def is_run_after_message(self, run: ledger.JsonObject) -> bool:
+        ordinal = run.get("ordinal")
+        return (
+            self.previous_run_ordinal is not None
+            and isinstance(ordinal, int)
+            and ordinal > self.previous_run_ordinal
+        )
+
     def poll(self) -> ledger.JsonObject | None:
         with suppress(*t3_code.T3_CODE_ERRORS):
             projection = self.projection()
@@ -575,15 +583,6 @@ def last_reply(projection: ledger.JsonObject, run: ledger.JsonObject | None) -> 
     return next((reply for reply in reversed(replies) if reply is not None), None)
 
 
-def is_run_after_message(run: ledger.JsonObject, watcher: ThreadWatcher) -> bool:
-    ordinal = run.get("ordinal")
-    return (
-        watcher.previous_run_ordinal is not None
-        and isinstance(ordinal, int)
-        and ordinal > watcher.previous_run_ordinal
-    )
-
-
 def latest_run_outcome(
     outcome: common.RunOutcome | None,
     projection: ledger.JsonObject,
@@ -595,7 +594,7 @@ def latest_run_outcome(
     is_send_outcome_final = (
         run.get("id") == watcher.run_id
         if watcher.run_id is not None
-        else not is_run_after_message(run, watcher)
+        else not watcher.is_run_after_message(run)
     )
     if outcome is not None and is_send_outcome_final:
         return outcome
