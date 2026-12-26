@@ -316,6 +316,21 @@ def add_account_commands(add_parser: Callable[..., argparse.ArgumentParser]) -> 
     remove_account_command = account_commands.add_parser("remove")
     remove_account_command.add_argument("account_value", metavar="EMAIL")
     set_command_handler(remove_account_command, remove_account_from_arguments)
+    account_directory_command = account_commands.add_parser(
+        "dir", description="Print the CLAUDE_CONFIG_DIR value for a Claude account."
+    )
+    account_directory_command.add_argument("account_value", metavar="EMAIL")
+    set_command_handler(
+        account_directory_command,
+        lambda arguments: accounts.print_account_directory(arguments.account_value),
+    )
+    login_account_command = account_commands.add_parser(
+        "login", description="Sign a Claude account back in."
+    )
+    login_account_command.add_argument("account_value", metavar="EMAIL")
+    set_command_handler(
+        login_account_command, lambda arguments: accounts.sign_in_account(arguments.account_value)
+    )
 
 
 def add_app_commands(add_parser: Callable[..., argparse.ArgumentParser]) -> None:

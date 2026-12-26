@@ -98,6 +98,78 @@ def test_list_shows_default_and_extra_accounts(add_account, capsys):
     ]
 
 
+def test_dir_prints_prepared_extra_account_directory(add_account, claude_config_directory, capsys):
+    add_account()
+    (claude_config_directory / "skills").mkdir()
+    capsys.readouterr()
+
+    assert cli.main(["account", "dir", "work"]) == 0
+
+    shadow_directory = accounts.account_directory(1)
+    assert capsys.readouterr().out == f"{shadow_directory}\n"
+    assert (shadow_directory / "skills").is_symlink()
+
+
+def test_dir_of_default_account_prints_only_custom_directory(
+    claude_config_directory, capsys, monkeypatch
+):
+    assert cli.main(["account", "dir", "0"]) == 0
+    assert not capsys.readouterr().out
+
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", "/custom/claude")
+
+    assert cli.main(["account", "dir", "0"]) == 0
+    assert capsys.readouterr().out == "/custom/claude\n"
+
+
+def test_empty_config_directory_is_removed_from_default_environment():
+    assert accounts.account_environment({"CLAUDE_CONFIG_DIR": ""}, None) == {}
+
+
+def test_login_signs_extra_account_back_in(add_account):
+    add_account()
+    credentials_path = accounts.account_directory(1) / support.CREDENTIALS
+    credentials_path.unlink()
+
+    assert cli.main(["account", "login", support.WORK_EMAIL]) == 0
+
+    assert support.WORK_EMAIL in credentials_path.read_text(encoding="utf-8")
+
+
+def test_login_logs_out_different_login_on_extra_account(add_account):
+    add_account()
+    add_account(support.WORK_EMAIL, "org-other", "Other")
+
+    with pytest.raises(SystemExit) as error:
+        cli.main(["account", "login", "1"])
+
+    assert f"{support.WORK_EMAIL} (Other)" in str(error.value)
+    assert f"{support.WORK_EMAIL} (Work)" in str(error.value)
+    assert not (accounts.account_directory(1) / support.CREDENTIALS).exists()
+
+
+def test_login_failure_on_extra_account_keeps_existing_login(add_account, monkeypatch):
+    add_account()
+    monkeypatch.setenv("GOLEM_CLAUDE_LOGIN_EXIT", "1")
+
+    with pytest.raises(SystemExit, match="login failed"):
+        cli.main(["account", "login", "1"])
+
+    assert (accounts.account_directory(1) / support.CREDENTIALS).exists()
+
+
+def test_email_selects_extra_account_when_default_login_is_the_same(add_account):
+    add_account()
+    assert cli.main(["account", "login", "0"]) == 0
+
+    default_account = accounts.logged_in_default_account(os.environ.copy())
+    assert default_account is not None
+    assert default_account["email"] == support.WORK_EMAIL
+    assert accounts.task_account_number(support.WORK_EMAIL) == 1
+    assert accounts.task_account_number("work") == 1
+    assert accounts.task_account_number("0") is None
+
+
 def test_remove_logs_out_and_deletes_account(add_account, fake_commands):
     add_account()
 
