@@ -98,6 +98,116 @@ def test_list_shows_default_and_extra_accounts(add_account, capsys):
     ]
 
 
+def test_dir_prints_prepared_extra_account_directory(add_account, claude_config_directory, capsys):
+    add_account()
+    (claude_config_directory / "skills").mkdir()
+    capsys.readouterr()
+
+    assert cli.main(["account", "dir", "work"]) == 0
+
+    shadow_directory = accounts.account_directory(1)
+    assert capsys.readouterr().out == f"{shadow_directory}\n"
+    assert (shadow_directory / "skills").is_symlink()
+
+
+@pytest.mark.parametrize(
+    ("config_directory", "expected_output"),
+    [
+        pytest.param(None, "", id="unset"),
+        pytest.param("", "", id="empty"),
+        pytest.param("/custom/claude", "/custom/claude\n", id="custom"),
+        pytest.param("{account_directory}", "", id="golem-account"),
+    ],
+)
+def test_dir_of_default_account_prints_only_custom_directory(
+    add_account, capsys, monkeypatch, config_directory, expected_output
+):
+    add_account()
+    if config_directory is not None:
+        monkeypatch.setenv(
+            "CLAUDE_CONFIG_DIR",
+            config_directory.format(account_directory=accounts.account_directory(1)),
+        )
+    capsys.readouterr()
+
+    assert cli.main(["account", "dir", "0"]) == 0
+
+    assert capsys.readouterr().out == expected_output
+
+
+def set_next_login(monkeypatch, tmp_path, *account: str) -> None:
+    login_path = tmp_path / "next-login.json"
+    login_path.write_text(support.status_text(*account), encoding="utf-8")
+    monkeypatch.setenv("GOLEM_CLAUDE_LOGIN", str(login_path))
+
+
+def test_login_signs_extra_account_back_in(add_account, claude_config_directory):
+    add_account()
+    credentials_path = accounts.account_directory(1) / support.CREDENTIALS
+    credentials_path.unlink()
+    (claude_config_directory / "skills").mkdir()
+
+    assert cli.main(["account", "login", support.WORK_EMAIL]) == 0
+
+    assert support.WORK_EMAIL in credentials_path.read_text(encoding="utf-8")
+    assert (accounts.account_directory(1) / "skills").is_symlink()
+
+
+@pytest.mark.parametrize(
+    ("new_account", "new_label"),
+    [
+        pytest.param((SOLO_EMAIL, "org-work", "Work"), f"{SOLO_EMAIL} (Work)", id="email"),
+        pytest.param(
+            (support.WORK_EMAIL, "org-other", "Other"), f"{support.WORK_EMAIL} (Other)", id="org"
+        ),
+    ],
+)
+def test_login_logs_out_different_login_on_extra_account(
+    add_account, monkeypatch, tmp_path, new_account, new_label
+):
+    add_account()
+    set_next_login(monkeypatch, tmp_path, *new_account)
+
+    with pytest.raises(SystemExit) as error:
+        cli.main(["account", "login", "1"])
+
+    assert new_label in str(error.value)
+    assert f"{support.WORK_EMAIL} (Work)" in str(error.value)
+    assert not (accounts.account_directory(1) / support.CREDENTIALS).exists()
+
+
+def test_login_failure_on_extra_account_keeps_existing_login(add_account, monkeypatch):
+    add_account()
+    monkeypatch.setenv("GOLEM_CLAUDE_LOGIN_EXIT", "1")
+
+    with pytest.raises(SystemExit, match="login failed"):
+        cli.main(["account", "login", "1"])
+
+    assert (accounts.account_directory(1) / support.CREDENTIALS).exists()
+
+
+def test_email_selects_extra_account_when_default_login_is_the_same(add_account):
+    add_account()
+
+    # add_account leaves the fake login set to the extra account's.
+    assert cli.main(["account", "login", support.DEFAULT_EMAIL]) == 0
+
+    default_account = accounts.logged_in_default_account(os.environ.copy())
+    assert default_account is not None
+    assert default_account["email"] == support.WORK_EMAIL
+    assert accounts.task_account_number(support.WORK_EMAIL) == 1
+    assert accounts.task_account_number("work") == 1
+    assert accounts.task_account_number("0") is None
+
+
+@pytest.mark.parametrize("command", ["dir", "login"])
+def test_dir_and_login_refuse_unknown_account(add_account, fake_commands, command):
+    with pytest.raises(SystemExit, match="unknown account: nobody"):
+        cli.main(["account", command, "nobody"])
+
+    assert "login" not in support.auth_calls(fake_commands)
+
+
 def test_remove_logs_out_and_deletes_account(add_account, fake_commands):
     add_account()
 
