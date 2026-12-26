@@ -156,7 +156,7 @@ def account_environment_without_link_sync(
 
 def default_config_directory(environment: dict[str, str]) -> Path:
     default_environment = account_environment_without_link_sync(environment, None)
-    return Path(default_environment.get(CONFIG_DIRECTORY_VARIABLE, str(Path.home() / ".claude")))
+    return Path(default_environment.get(CONFIG_DIRECTORY_VARIABLE) or Path.home() / ".claude")
 
 
 def account_environment(environment: dict[str, str], account_number: int | None) -> dict[str, str]:

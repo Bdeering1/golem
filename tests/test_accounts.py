@@ -98,8 +98,13 @@ def test_list_shows_default_and_extra_accounts(add_account, capsys):
     ]
 
 
-def test_dir_prints_prepared_extra_account_directory(add_account, claude_config_directory, capsys):
+@pytest.mark.parametrize("is_variable_empty", [False, True], ids=["unset", "empty"])
+def test_dir_prints_prepared_extra_account_directory(
+    add_account, claude_config_directory, capsys, monkeypatch, is_variable_empty
+):
     add_account()
+    if is_variable_empty:
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", "")
     (claude_config_directory / "skills").mkdir()
     capsys.readouterr()
 
@@ -135,12 +140,6 @@ def test_dir_of_default_account_prints_only_custom_directory(
     assert capsys.readouterr().out == expected_output
 
 
-def set_next_login(monkeypatch, tmp_path, *account: str) -> None:
-    login_path = tmp_path / "next-login.json"
-    login_path.write_text(support.status_text(*account), encoding="utf-8")
-    monkeypatch.setenv("GOLEM_CLAUDE_LOGIN", str(login_path))
-
-
 def test_login_signs_extra_account_back_in(add_account, claude_config_directory):
     add_account()
     credentials_path = accounts.account_directory(1) / support.CREDENTIALS
@@ -166,7 +165,7 @@ def test_login_logs_out_different_login_on_extra_account(
     add_account, monkeypatch, tmp_path, new_account, new_label
 ):
     add_account()
-    set_next_login(monkeypatch, tmp_path, *new_account)
+    support.set_next_login(monkeypatch, tmp_path, *new_account)
 
     with pytest.raises(SystemExit) as error:
         cli.main(["account", "login", "1"])
@@ -186,12 +185,8 @@ def test_login_failure_on_extra_account_keeps_existing_login(add_account, monkey
     assert (accounts.account_directory(1) / support.CREDENTIALS).exists()
 
 
-def test_email_selects_extra_account_when_default_login_is_the_same(add_account):
-    add_account()
-
-    # add_account leaves the fake login set to the extra account's.
-    assert cli.main(["account", "login", support.DEFAULT_EMAIL]) == 0
-
+@pytest.mark.usefixtures("same_default_and_extra_login")
+def test_email_selects_extra_account_when_default_login_is_the_same():
     default_account = accounts.logged_in_default_account(os.environ.copy())
     assert default_account is not None
     assert default_account["email"] == support.WORK_EMAIL

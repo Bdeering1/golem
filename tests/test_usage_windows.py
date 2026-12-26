@@ -295,11 +295,8 @@ def test_accounts_with_same_time_each_open_once(add_account, fake_commands):
     assert window_config_directories(fake_commands) == ["", str(accounts.account_directory(1))]
 
 
-def test_email_window_opens_on_extra_account_when_default_login_is_the_same(
-    add_account, fake_commands
-):
-    add_account()
-    assert cli.main(["account", "login", "0"]) == 0
+@pytest.mark.usefixtures("same_default_and_extra_login")
+def test_email_window_opens_on_extra_account_when_default_login_is_the_same(fake_commands):
     support.write_config_text(
         f'[usage_windows]\nclaude = ["6am"]\n"{support.WORK_EMAIL}" = ["6am"]\n'
     )
