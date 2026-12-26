@@ -1,3 +1,6 @@
+import os
+import shutil
+
 import pytest
 
 from golem import accounts, cli, executor, ledger, t3_code
@@ -174,6 +177,89 @@ def test_start_links_new_entries_and_keeps_private_entries(
     assert support.WORK_EMAIL in (shadow_directory / support.CREDENTIALS).read_text(
         encoding="utf-8"
     )
+
+
+def sync_account_links():
+    return accounts.account_environment(os.environ.copy(), 1)
+
+
+def test_sync_removes_links_to_private_entries(add_account, claude_config_directory):
+    add_account()
+    shadow_directory = accounts.account_directory(1)
+    (claude_config_directory / "policy-limits.json.lock").write_text("", encoding="utf-8")
+    (shadow_directory / "remote-settings.json").symlink_to(
+        claude_config_directory / "settings.json"
+    )
+
+    sync_account_links()
+
+    assert not (shadow_directory / "policy-limits.json.lock").exists(follow_symlinks=False)
+    assert not (shadow_directory / "remote-settings.json").exists(follow_symlinks=False)
+
+
+@pytest.mark.parametrize("is_existing_link", [False, True], ids=["new-link", "existing-link"])
+def test_sync_recreates_removed_folder(add_account, claude_config_directory, is_existing_link):
+    add_account()
+    shadow_path = accounts.account_directory(1) / "skills"
+    (claude_config_directory / "skills").mkdir()
+    if is_existing_link:
+        shadow_path.symlink_to(claude_config_directory / "skills")
+    sync_account_links()
+    shutil.rmtree(claude_config_directory / "skills")
+
+    sync_account_links()
+
+    assert shadow_path.is_dir()
+
+
+def test_sync_moves_account_only_entry_to_default_directory(add_account, claude_config_directory):
+    add_account()
+    shadow_path = accounts.account_directory(1) / "projects"
+    (shadow_path / "session").mkdir(parents=True)
+
+    sync_account_links()
+
+    assert shadow_path.is_symlink()
+    assert (claude_config_directory / "projects" / "session").is_dir()
+
+
+def test_sync_merges_folder_in_both_directories_keeping_default_copies(
+    add_account, claude_config_directory
+):
+    add_account()
+    shadow_path = accounts.account_directory(1) / "projects"
+    (shadow_path / "repo").mkdir(parents=True)
+    (shadow_path / "repo" / "account-session.jsonl").write_text("account", encoding="utf-8")
+    (shadow_path / "repo" / "MEMORY.md").write_text("account", encoding="utf-8")
+    (claude_config_directory / "projects" / "repo").mkdir(parents=True)
+    (claude_config_directory / "projects" / "repo" / "MEMORY.md").write_text(
+        "default", encoding="utf-8"
+    )
+
+    sync_account_links()
+
+    merged_folder = claude_config_directory / "projects" / "repo"
+    assert shadow_path.is_symlink()
+    assert (merged_folder / "account-session.jsonl").read_text(encoding="utf-8") == "account"
+    assert (merged_folder / "MEMORY.md").read_text(encoding="utf-8") == "default"
+
+
+def test_task_fails_on_entry_in_both_directories_but_remove_works(
+    add_account, claude_config_directory, ledger_path
+):
+    add_account()
+    shadow_path = accounts.account_directory(1) / "settings.json"
+    shadow_path.unlink()
+    shadow_path.write_text("{}", encoding="utf-8")
+    support.write_task(ledger_path, ledger.STATUS_RUNNING, account=1)
+
+    executor.execute_task(support.TASK_ID, support.read_task(ledger_path), ())
+
+    task = support.read_task(ledger_path)
+    assert task["status"] == ledger.STATUS_FAILED
+    assert str(shadow_path) in task["result"]
+    assert str(claude_config_directory / "settings.json") in task["result"]
+    assert cli.main(["account", "remove", support.WORK_EMAIL]) == 0
 
 
 @pytest.mark.parametrize(
