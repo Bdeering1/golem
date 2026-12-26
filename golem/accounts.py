@@ -141,8 +141,8 @@ def account_environment_without_link_sync(
 ) -> dict[str, str]:
     environment = dict(environment)
     config_directory = environment.get(CONFIG_DIRECTORY_VARIABLE)
-    if config_directory is not None and is_account_config_directory(config_directory):
-        del environment[CONFIG_DIRECTORY_VARIABLE]
+    if not config_directory or is_account_config_directory(config_directory):
+        environment.pop(CONFIG_DIRECTORY_VARIABLE, None)
     if account_number is None:
         return environment
     shadow_directory = account_directory(account_number)
@@ -156,7 +156,7 @@ def account_environment_without_link_sync(
 
 def default_config_directory(environment: dict[str, str]) -> Path:
     default_environment = account_environment_without_link_sync(environment, None)
-    return Path(default_environment.get(CONFIG_DIRECTORY_VARIABLE) or Path.home() / ".claude")
+    return Path(default_environment.get(CONFIG_DIRECTORY_VARIABLE, str(Path.home() / ".claude")))
 
 
 def account_environment(environment: dict[str, str], account_number: int | None) -> dict[str, str]:
@@ -296,7 +296,11 @@ def run_auth_logout(environment: dict[str, str]) -> int:
 
 
 def run_auth_login(environment: dict[str, str]) -> None:
-    if subprocess.run([*CLAUDE_AUTH_COMMAND, "login"], env=environment, check=False).returncode:
+    try:
+        result = subprocess.run([*CLAUDE_AUTH_COMMAND, "login"], env=environment, check=False)
+    except KeyboardInterrupt:
+        raise SystemExit(LOGIN_FAILED_MESSAGE) from None
+    if result.returncode != 0:
         raise SystemExit(LOGIN_FAILED_MESSAGE)
 
 

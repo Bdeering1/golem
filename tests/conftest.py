@@ -419,10 +419,3 @@ def add_account(monkeypatch, tmp_path, claude_config_directory):
         return cli.main(["account", "add", "claude"])
 
     return add
-
-
-@pytest.fixture
-def same_default_and_extra_login(monkeypatch, tmp_path, add_account):
-    add_account()
-    support.set_next_login(monkeypatch, tmp_path, support.WORK_EMAIL, "org-work", "Work")
-    assert cli.main(["account", "login", support.DEFAULT_EMAIL]) == 0

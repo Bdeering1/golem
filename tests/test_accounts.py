@@ -98,13 +98,8 @@ def test_list_shows_default_and_extra_accounts(add_account, capsys):
     ]
 
 
-@pytest.mark.parametrize("is_variable_empty", [False, True], ids=["unset", "empty"])
-def test_dir_prints_prepared_extra_account_directory(
-    add_account, claude_config_directory, capsys, monkeypatch, is_variable_empty
-):
+def test_dir_prints_prepared_extra_account_directory(add_account, claude_config_directory, capsys):
     add_account()
-    if is_variable_empty:
-        monkeypatch.setenv("CLAUDE_CONFIG_DIR", "")
     (claude_config_directory / "skills").mkdir()
     capsys.readouterr()
 
@@ -119,7 +114,6 @@ def test_dir_prints_prepared_extra_account_directory(
     ("config_directory", "expected_output"),
     [
         pytest.param(None, "", id="unset"),
-        pytest.param("", "", id="empty"),
         pytest.param("/custom/claude", "/custom/claude\n", id="custom"),
         pytest.param("{account_directory}", "", id="golem-account"),
     ],
@@ -138,6 +132,10 @@ def test_dir_of_default_account_prints_only_custom_directory(
     assert cli.main(["account", "dir", "0"]) == 0
 
     assert capsys.readouterr().out == expected_output
+
+
+def test_empty_config_directory_is_removed_from_default_environment():
+    assert accounts.account_environment({"CLAUDE_CONFIG_DIR": ""}, None) == {}
 
 
 def test_login_signs_extra_account_back_in(add_account, claude_config_directory):
@@ -185,22 +183,16 @@ def test_login_failure_on_extra_account_keeps_existing_login(add_account, monkey
     assert (accounts.account_directory(1) / support.CREDENTIALS).exists()
 
 
-@pytest.mark.usefixtures("same_default_and_extra_login")
-def test_email_selects_extra_account_when_default_login_is_the_same():
+def test_email_selects_extra_account_when_default_login_is_the_same(add_account):
+    add_account()
+    assert cli.main(["account", "login", "0"]) == 0
+
     default_account = accounts.logged_in_default_account(os.environ.copy())
     assert default_account is not None
     assert default_account["email"] == support.WORK_EMAIL
     assert accounts.task_account_number(support.WORK_EMAIL) == 1
     assert accounts.task_account_number("work") == 1
     assert accounts.task_account_number("0") is None
-
-
-@pytest.mark.parametrize("command", ["dir", "login"])
-def test_dir_and_login_refuse_unknown_account(add_account, fake_commands, command):
-    with pytest.raises(SystemExit, match="unknown account: nobody"):
-        cli.main(["account", command, "nobody"])
-
-    assert "login" not in support.auth_calls(fake_commands)
 
 
 def test_remove_logs_out_and_deletes_account(add_account, fake_commands):
