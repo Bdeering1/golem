@@ -415,7 +415,9 @@ def add_account(monkeypatch, tmp_path, claude_config_directory):
     def add(
         email: str = support.WORK_EMAIL, org_id: str = "org-work", org_name: str = "Work"
     ) -> int:
-        support.set_next_login(monkeypatch, tmp_path, email, org_id, org_name)
+        login_path = tmp_path / "login.json"
+        login_path.write_text(support.status_text(email, org_id, org_name), encoding="utf-8")
+        monkeypatch.setenv("GOLEM_CLAUDE_LOGIN", str(login_path))
         return cli.main(["account", "add", "claude"])
 
     return add

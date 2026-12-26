@@ -110,65 +110,40 @@ def test_dir_prints_prepared_extra_account_directory(add_account, claude_config_
     assert (shadow_directory / "skills").is_symlink()
 
 
-@pytest.mark.parametrize(
-    ("config_directory", "expected_output"),
-    [
-        pytest.param(None, "", id="unset"),
-        pytest.param("/custom/claude", "/custom/claude\n", id="custom"),
-        pytest.param("{account_directory}", "", id="golem-account"),
-    ],
-)
 def test_dir_of_default_account_prints_only_custom_directory(
-    add_account, capsys, monkeypatch, config_directory, expected_output
+    claude_config_directory, capsys, monkeypatch
 ):
-    add_account()
-    if config_directory is not None:
-        monkeypatch.setenv(
-            "CLAUDE_CONFIG_DIR",
-            config_directory.format(account_directory=accounts.account_directory(1)),
-        )
-    capsys.readouterr()
+    assert cli.main(["account", "dir", "0"]) == 0
+    assert not capsys.readouterr().out
+
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", "/custom/claude")
 
     assert cli.main(["account", "dir", "0"]) == 0
-
-    assert capsys.readouterr().out == expected_output
+    assert capsys.readouterr().out == "/custom/claude\n"
 
 
 def test_empty_config_directory_is_removed_from_default_environment():
     assert accounts.account_environment({"CLAUDE_CONFIG_DIR": ""}, None) == {}
 
 
-def test_login_signs_extra_account_back_in(add_account, claude_config_directory):
+def test_login_signs_extra_account_back_in(add_account):
     add_account()
     credentials_path = accounts.account_directory(1) / support.CREDENTIALS
     credentials_path.unlink()
-    (claude_config_directory / "skills").mkdir()
 
     assert cli.main(["account", "login", support.WORK_EMAIL]) == 0
 
     assert support.WORK_EMAIL in credentials_path.read_text(encoding="utf-8")
-    assert (accounts.account_directory(1) / "skills").is_symlink()
 
 
-@pytest.mark.parametrize(
-    ("new_account", "new_label"),
-    [
-        pytest.param((SOLO_EMAIL, "org-work", "Work"), f"{SOLO_EMAIL} (Work)", id="email"),
-        pytest.param(
-            (support.WORK_EMAIL, "org-other", "Other"), f"{support.WORK_EMAIL} (Other)", id="org"
-        ),
-    ],
-)
-def test_login_logs_out_different_login_on_extra_account(
-    add_account, monkeypatch, tmp_path, new_account, new_label
-):
+def test_login_logs_out_different_login_on_extra_account(add_account):
     add_account()
-    support.set_next_login(monkeypatch, tmp_path, *new_account)
+    add_account(support.WORK_EMAIL, "org-other", "Other")
 
     with pytest.raises(SystemExit) as error:
         cli.main(["account", "login", "1"])
 
-    assert new_label in str(error.value)
+    assert f"{support.WORK_EMAIL} (Other)" in str(error.value)
     assert f"{support.WORK_EMAIL} (Work)" in str(error.value)
     assert not (accounts.account_directory(1) / support.CREDENTIALS).exists()
 

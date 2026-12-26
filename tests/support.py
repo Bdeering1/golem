@@ -342,12 +342,6 @@ def status_text(email: str, org_id: str, org_name: str) -> str:
     return json.dumps({"loggedIn": True, "email": email, "orgId": org_id, "orgName": org_name})
 
 
-def set_next_login(monkeypatch, directory: Path, email: str, org_id: str, org_name: str) -> None:
-    login_path = directory / "login.json"
-    login_path.write_text(status_text(email, org_id, org_name), encoding="utf-8")
-    monkeypatch.setenv("GOLEM_CLAUDE_LOGIN", str(login_path))
-
-
 def auth_calls(fake_commands):
     return fake_commands["claude-auth"].read_text(encoding="utf-8").splitlines()
 
