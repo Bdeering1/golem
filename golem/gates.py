@@ -1,7 +1,6 @@
 import json
 import sys
 from datetime import UTC, datetime
-from typing import cast
 
 from golem import chains, ledger, locks, notifications, spawn, thread_settling
 from golem.backends import claude_hooks, registry, t3
@@ -90,7 +89,7 @@ def continue_task(task_id: str, *, is_forced: bool) -> int:
     return 0
 
 
-def release_gate_stop(task_id: str) -> bool:
+def release_gate_stop(task_id: str, result: str | None = None) -> bool:
     with ledger.locked_tasks() as tasks:
         task = tasks.get(task_id)
         if task is None:
@@ -98,6 +97,8 @@ def release_gate_stop(task_id: str) -> bool:
         if "gate_stop_reason" not in task or task["status"] != ledger.STATUS_BLOCKED:
             return False
         del task["gate_stop_reason"]
+        if result is not None:
+            task["result"] = result
         task["status"] = ledger.STATUS_FINISHED
         task["finished_at"] = datetime.now(UTC).isoformat()
         task["gate_released"] = True
@@ -106,15 +107,16 @@ def release_gate_stop(task_id: str) -> bool:
     return True
 
 
-def read_hook_session_id() -> str | None:
+def read_hook_payload() -> ledger.JsonObject:
     try:
-        payload = cast("object", json.load(sys.stdin))
+        payload = ledger.json_object(ledger.parse_json(sys.stdin.read()))
     except ValueError:
-        return None
-    if not isinstance(payload, dict):
-        return None
-    session_id = cast("ledger.JsonObject", payload).get("session_id")
-    return session_id if isinstance(session_id, str) and session_id else None
+        return {}
+    return payload or {}
+
+
+def non_empty_string(value: object) -> str | None:
+    return value if isinstance(value, str) and value else None
 
 
 def session_task_id(tasks: ledger.Tasks, session_id: str | None) -> str | None:
@@ -132,7 +134,8 @@ def session_task_id(tasks: ledger.Tasks, session_id: str | None) -> str | None:
 
 def hook_stop() -> int:
     tasks = ledger.load_tasks()
-    task_id = session_task_id(tasks, read_hook_session_id())
+    payload = read_hook_payload()
+    task_id = session_task_id(tasks, non_empty_string(payload.get("session_id")))
     if task_id is None:
         return 0
     task = tasks[task_id]
@@ -148,7 +151,7 @@ def hook_stop() -> int:
         locks.release_lock(directory_lock_file)
     if stop_reason is not None:
         return 0
-    if not release_gate_stop(task_id):
+    if not release_gate_stop(task_id, non_empty_string(payload.get("last_assistant_message"))):
         return 0
     print(json.dumps({"systemMessage": f"golem: continuing chain with {next_ids[0]}"}))
     return 0
@@ -156,7 +159,7 @@ def hook_stop() -> int:
 
 def hook_pre_tool_use() -> int:
     tasks = ledger.load_tasks()
-    task_id = session_task_id(tasks, read_hook_session_id())
+    task_id = session_task_id(tasks, non_empty_string(read_hook_payload().get("session_id")))
     if task_id is None:
         return 0
     running_ids = chains.descendant_ids_with_status(tasks, task_id, {ledger.STATUS_RUNNING})

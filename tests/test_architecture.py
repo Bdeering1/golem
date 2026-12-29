@@ -14,7 +14,6 @@ CAST_COUNTS = {
     "golem.cli": 4,
     "golem.clients.codex_app": 1,
     "golem.delete": 2,
-    "golem.gates": 2,
     "golem.ledger": 6,
     "golem.t3_code": 22,
     "golem.task_ids": 1,

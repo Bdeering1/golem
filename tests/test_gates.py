@@ -314,8 +314,9 @@ def test_continue_refuses_task_not_stopped_at_a_gate(ledger_path, started_execut
     assert started_executors == []
 
 
-def run_hook(monkeypatch, capsys, event, session_id):
-    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps({"session_id": session_id})))
+def run_hook(monkeypatch, capsys, event, session_id, **payload_fields: str):
+    payload = {"session_id": session_id, **payload_fields}
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(payload)))
     assert cli.main(["_hook", event]) == 0
     return capsys.readouterr().out
 
@@ -338,10 +339,18 @@ def test_stop_hook_continues_stopped_chain_when_gate_passes(
         native_session_id=NATIVE_SESSION_ID,
     )
 
-    output = run_hook(monkeypatch, capsys, claude_hooks.HOOK_ARGUMENT_STOP, hook_session_id)
+    output = run_hook(
+        monkeypatch,
+        capsys,
+        claude_hooks.HOOK_ARGUMENT_STOP,
+        hook_session_id,
+        last_assistant_message="Opened the PR.",
+    )
 
     assert json.loads(output)["systemMessage"].endswith(support.CHILD_ID)
-    assert support.read_task(ledger_path, support.PARENT_ID)["status"] == ledger.STATUS_FINISHED
+    parent = support.read_task(ledger_path, support.PARENT_ID)
+    assert parent["status"] == ledger.STATUS_FINISHED
+    assert parent["result"] == "Opened the PR."
     assert started_executors == [support.PARENT_ID]
 
 
