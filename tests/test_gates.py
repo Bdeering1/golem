@@ -351,6 +351,7 @@ def test_stop_hook_continues_stopped_chain_when_gate_passes(
     parent = support.read_task(ledger_path, support.PARENT_ID)
     assert parent["status"] == ledger.STATUS_FINISHED
     assert parent["result"] == "Opened the PR."
+    assert gate_inputs(tmp_path)[0]["result"] == "Opened the PR."
     assert started_executors == [support.PARENT_ID]
 
 

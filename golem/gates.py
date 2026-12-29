@@ -142,6 +142,10 @@ def hook_stop() -> int:
     next_ids = chains.waiting_dependent_ids(tasks, task_id)
     if "gate_stop_reason" not in task or not next_ids or t3.is_waiting_for_answer(task):
         return 0
+    reply = non_empty_string(payload.get("last_assistant_message"))
+    if reply is not None:
+        task = task.copy()
+        task["result"] = reply
     directory_lock_file = locks.acquire_task_directory_lock(task)
     if directory_lock_file is None:
         return 0
@@ -151,7 +155,7 @@ def hook_stop() -> int:
         locks.release_lock(directory_lock_file)
     if stop_reason is not None:
         return 0
-    if not release_gate_stop(task_id, non_empty_string(payload.get("last_assistant_message"))):
+    if not release_gate_stop(task_id, reply):
         return 0
     print(json.dumps({"systemMessage": f"golem: continuing chain with {next_ids[0]}"}))
     return 0
