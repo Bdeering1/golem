@@ -106,6 +106,12 @@ pub fn task_folders(tasks: &Tasks) -> Vec<String> {
         .collect()
 }
 
+/// Whether the folder is a git worktree added to another checkout. A submodule's `.git` is a file
+/// too, but it points elsewhere.
+fn is_linked_worktree(folder: &Path) -> bool {
+    std::fs::read_to_string(folder.join(".git")).is_ok_and(|text| text.contains("/worktrees/"))
+}
+
 /// The folder's name and its parent's path.
 pub fn folder_text(folder: &str) -> (String, String) {
     let path = Path::new(folder);
@@ -118,7 +124,8 @@ pub fn folder_text(folder: &str) -> (String, String) {
 }
 
 impl NewTask {
-    /// Starts with the folder picker open. `folders` that no longer exist are left out.
+    /// Starts with the folder picker open. `folders` that no longer exist and git worktrees
+    /// are left out.
     pub fn new(
         id: u64,
         config: GolemConfig,
@@ -158,7 +165,8 @@ impl NewTask {
             .map(str::to_string)
             .collect();
         for folder in folders {
-            if !self.folders.contains(&folder) && Path::new(&folder).is_dir() {
+            let path = Path::new(&folder);
+            if !self.folders.contains(&folder) && path.is_dir() && !is_linked_worktree(path) {
                 self.folders.push(folder);
             }
         }
@@ -602,5 +610,20 @@ mod tests {
             let index = new_task.folder_picker.as_ref().unwrap().index;
             assert_eq!(new_task.folder_matches().get(index).copied(), expected);
         }
+    }
+
+    #[test]
+    fn git_worktrees_are_not_listed() {
+        let root = std::env::temp_dir().join(format!("golem-app-folders-{}", std::process::id()));
+        let folders = [("submodule", "modules"), ("worktree", "worktrees")].map(|(name, kind)| {
+            let folder = root.join(name);
+            std::fs::create_dir_all(&folder).unwrap();
+            let link = format!("gitdir: /repo/.git/{kind}/{name}\n");
+            std::fs::write(folder.join(".git"), link).unwrap();
+            folder.display().to_string()
+        });
+        let new_task = NewTask::new(1, GolemConfig::default(), folders.to_vec(), None);
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(new_task.folders, folders[..1]);
     }
 }
