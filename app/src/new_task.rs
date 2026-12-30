@@ -151,11 +151,25 @@ impl NewTask {
 
     // ---- folders ----------------------------------------------------------------------------
 
+    /// Lists more folders, keeping the picker's highlighted row highlighted.
     pub fn add_folders(&mut self, folders: Vec<String>) {
+        let index = self.folder_picker.as_ref().map(|picker| picker.index);
+        let previous: Vec<String> = (self.folder_matches().into_iter())
+            .map(str::to_string)
+            .collect();
         for folder in folders {
             if !self.folders.contains(&folder) && Path::new(&folder).is_dir() {
                 self.folders.push(folder);
             }
+        }
+        let matches = self.folder_matches();
+        let new_index = match index.and_then(|index| previous.get(index)) {
+            Some(highlighted) => matches.iter().position(|folder| folder == highlighted),
+            None if previous.is_empty() => Some(0),
+            None => Some(matches.len()),
+        };
+        if let Some(picker) = self.folder_picker.as_mut() {
+            picker.index = new_index.unwrap_or(0);
         }
     }
 
@@ -314,7 +328,8 @@ impl NewTask {
     /// did.
     pub fn unpick_alias(&mut self) -> bool {
         let prompt = &self.steps[0];
-        let is_after_alias = self.field == Field::Step(0)
+        let is_after_alias = self.folder_picker.is_none()
+            && self.field == Field::Step(0)
             && prompt.caret == prompt.text.len()
             && prompt.anchor.is_none_or(|anchor| anchor == prompt.caret);
         let Some(alias) = self.alias.take_if(|_| is_after_alias) else {
@@ -409,6 +424,7 @@ mod tests {
 
     fn new_task(steps: &[&str]) -> NewTask {
         let mut new_task = NewTask::new(1, alias::parse_config(ALIASES), Vec::new(), None);
+        new_task.close_folder_picker();
         new_task.steps = (steps.iter())
             .map(|text| TextInput {
                 text: text.to_string(),
@@ -559,10 +575,32 @@ mod tests {
         new_task.folders = ["/src/golem/worktrees/a1", "/src/Golem", "/src/jscout"]
             .map(String::from)
             .to_vec();
+        new_task.open_folder_picker(None);
         new_task.folder_picker.as_mut().unwrap().query.text = "golem".to_string();
         assert_eq!(
             new_task.folder_matches(),
             ["/src/Golem", "/src/golem/worktrees/a1"]
         );
+    }
+
+    #[test]
+    fn folders_added_late_keep_the_highlighted_row() {
+        let [first, second] =
+            [std::env::temp_dir(), "/".into()].map(|path| path.display().to_string());
+        for (listed, index, expected) in [
+            (vec![second.clone()], 0, Some(second.as_str())),
+            (vec![second.clone()], 1, None),
+            (vec![], 0, Some(first.as_str())),
+        ] {
+            let mut new_task = new_task(&[""]);
+            new_task.folders = listed;
+            new_task.open_folder_picker(None);
+            let picker = new_task.folder_picker.as_mut().unwrap();
+            picker.query.text = "/".to_string();
+            picker.index = index;
+            new_task.add_folders(vec![first.clone()]);
+            let index = new_task.folder_picker.as_ref().unwrap().index;
+            assert_eq!(new_task.folder_matches().get(index).copied(), expected);
+        }
     }
 }

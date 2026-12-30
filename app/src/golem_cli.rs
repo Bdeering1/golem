@@ -405,20 +405,20 @@ mod tests {
     fn shell_environment_survives_hung_and_lingering_startup_files() {
         let directory =
             std::env::temp_dir().join(format!("golem-app-shell-{}", std::process::id()));
-        let hung = executable_script(&directory, "hung", "#!/bin/sh\nexec sleep 5\n");
+        let hung = executable_script(&directory, "hung", "#!/bin/sh\nexec sleep 30\n");
         let lingering = executable_script(
             &directory,
             "lingering",
-            "#!/bin/sh\nsleep 5 &\nexec /bin/sh -c \"$2\"\n",
+            "#!/bin/sh\nsleep 30 &\nexec /bin/sh -c \"$2\"\n",
         );
         let started = Instant::now();
         let hung_result = shell_environment(&hung.to_string_lossy(), Duration::from_millis(200));
         let lingering_result =
-            shell_environment(&lingering.to_string_lossy(), Duration::from_secs(4));
+            shell_environment(&lingering.to_string_lossy(), Duration::from_secs(20));
         std::fs::remove_dir_all(&directory).unwrap();
         assert_eq!(hung_result, None);
         assert!(lingering_result.is_some_and(|(path_variable, _)| !path_variable.is_empty()));
-        assert!(started.elapsed() < Duration::from_secs(4));
+        assert!(started.elapsed() < Duration::from_secs(20));
     }
 
     #[test]

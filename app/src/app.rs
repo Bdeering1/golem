@@ -1961,6 +1961,14 @@ impl BoardView {
             cx.notify();
             return;
         }
+        if key == KEY_BACKSPACE
+            && !event.is_held
+            && self.is_editing_text()
+            && (self.new_task.as_mut()).is_some_and(|sheet| sheet.task.unpick_alias())
+        {
+            cx.notify();
+            return;
+        }
         // ⌥ moves and deletes by word and ⇧ extends the selection while typing.
         let is_typing_key = matches!(key, "left" | "right" | "home" | "end" | KEY_BACKSPACE);
         if self.is_editing_text() && (modifiers.alt || modifiers.shift) && is_typing_key {

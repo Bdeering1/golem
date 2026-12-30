@@ -250,6 +250,7 @@ impl BoardView {
                     sheet
                         .task
                         .pick_folder(folder.to_string_lossy().into_owned());
+                    this.reveal_new_task_field();
                 }
                 if !this.is_visible() {
                     this.show(window, cx);
@@ -434,7 +435,10 @@ impl BoardView {
             let index = picker.index;
             match key {
                 KEY_ESCAPE if sheet.task.folder.is_none() => self.close_new_task(cx),
-                KEY_ESCAPE => sheet.task.close_folder_picker(),
+                KEY_ESCAPE => {
+                    sheet.task.close_folder_picker();
+                    self.reveal_new_task_field();
+                }
                 KEY_ENTER => self.pick_folder_row(index, window, cx),
                 KEY_DOWN => self.move_in_new_task(1),
                 KEY_UP => self.move_in_new_task(-1),
@@ -474,7 +478,6 @@ impl BoardView {
                 }
             },
             // A held backspace that empties the step stops there.
-            (KEY_BACKSPACE, Field::Step(_)) if !event.is_held && sheet.task.unpick_alias() => {}
             (KEY_BACKSPACE, Field::Step(_)) if !event.is_held && sheet.task.remove_empty_step() => {
                 self.reveal_new_task_field();
             }
