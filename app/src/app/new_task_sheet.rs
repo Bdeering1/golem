@@ -7,7 +7,7 @@ use gpui::{Bounds, PathPromptOptions, TextLayout, canvas, fill, size};
 
 use super::*;
 use crate::alias::{self, AliasTiming};
-use crate::new_task::{Field, NewTask, TIMINGS, Timing, task_folders, wrapped_index};
+use crate::new_task::{Field, NewTask, TIMINGS, Timing, task_folders};
 
 pub(super) const NEW_TASK_PANEL_HEIGHT: f64 = 460.0;
 const TEXT_SIZE: f32 = 14.0;
@@ -119,7 +119,6 @@ fn dim_text(text: String, is_current: bool, theme: &Theme) -> Div {
         .child(text)
 }
 
-/// A folder's name and the folder it's in.
 fn folder_text(folder: &str) -> (String, String) {
     let path = Path::new(folder);
     let name = path.file_name().unwrap_or(path.as_os_str());
@@ -421,6 +420,9 @@ impl BoardView {
         let highlighted = matches.get(sheet.task.match_index);
         let highlighted = highlighted.map(|alias| alias.name.clone());
         match (key, sheet.task.field) {
+            (KEY_ENTER, Field::Step(_)) if event.keystroke.modifiers.shift => {
+                self.edit_active_input(KEY_PASTE, "\n");
+            }
             (KEY_ENTER, _) => self.queue_new_task(window, cx),
             (KEY_DOWN, _) => self.move_in_new_task(1),
             (KEY_UP, _) => self.move_in_new_task(-1),
@@ -662,8 +664,14 @@ impl BoardView {
                 return row.child(choose_label);
             };
             let (name, parent) = folder_text(folder);
-            row.child(div().flex_none().child(name))
-                .child(dim_text(parent, is_current, theme))
+            row.child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_ellipsis_middle()
+                    .child(name),
+            )
+            .child(dim_text(parent, is_current, theme).text_ellipsis_start())
         };
         let row = labelled_row("Folder", theme);
         if sheet.task.field != Field::Folder {

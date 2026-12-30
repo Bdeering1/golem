@@ -12,11 +12,10 @@ use crate::ledger;
 const GOLEM_CONFIG_FILE_NAME: &str = "config.toml";
 pub const AGENT_ARGUMENTS_SEPARATOR: &str = "--";
 pub const RESET_TIME: &str = "reset";
-const RUN_COMMAND: &str = "run";
 const DIRECTORY_OPTION: &str = "-C";
 /// The CLI runs these rather than an alias with the same name.
 const BUILT_IN_COMMANDS: [&str; 21] = [
-    RUN_COMMAND,
+    "run",
     "pickup",
     "close",
     "continue",
@@ -159,7 +158,7 @@ fn run_arguments(mut words: &[String]) -> Option<&[String]> {
         words = words.get(word_count..)?;
     }
     let (command, arguments) = words.split_first()?;
-    (command == RUN_COMMAND).then_some(arguments)
+    (command == "run").then_some(arguments)
 }
 
 /// Whether `golem run` reads this word as an option; text with a space is a value.

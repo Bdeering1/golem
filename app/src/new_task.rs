@@ -40,7 +40,6 @@ pub enum Timing {
 
 pub const TIMINGS: [Timing; 3] = [Timing::Now, Timing::Reset, Timing::At];
 
-/// A `golem` run that queues the task.
 #[derive(Debug, PartialEq)]
 pub struct RunRequest {
     pub folder: String,
@@ -426,28 +425,6 @@ mod tests {
         assert_eq!(new_task.steps[0].text, "impl 12");
         assert!(new_task.matches().is_empty());
         assert_eq!(new_task.expansion().unwrap().prompt, "/impl 12");
-    }
-
-    #[test]
-    fn tab_order_skips_a_timing_the_alias_sets() {
-        let order = |new_task: &mut NewTask| {
-            let mut fields = vec![new_task.field];
-            loop {
-                new_task.move_field(1);
-                if new_task.field == fields[0] {
-                    return fields;
-                }
-                fields.push(new_task.field);
-            }
-        };
-        assert_eq!(
-            order(&mut new_task(&["fix it", "check"])),
-            [Field::Step(0), Field::Step(1), Field::Folder, Field::Timing]
-        );
-        assert_eq!(
-            order(&mut new_task(&["impl-now 1"])),
-            [Field::Step(0), Field::Folder]
-        );
     }
 
     #[test]

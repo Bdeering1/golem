@@ -119,7 +119,7 @@ def test_cast_count_only_falls():
 
 
 def app_constant_names(constant_name: str) -> set[str]:
-    source = ALIAS_MODULE_PATH.read_text(encoding="utf-8").replace("RUN_COMMAND,", '"run",')
+    source = ALIAS_MODULE_PATH.read_text(encoding="utf-8")
     constant = re.search(rf"const {constant_name}: .*? = \[(.*?)\];", source, re.DOTALL)
     assert constant is not None
     return set(re.findall(r'"(.*?)"', constant[1]))

@@ -239,6 +239,8 @@ impl Golem {
             let output_file = std::fs::File::create(&output_path)?;
             let status = Command::new(executable)
                 .args(arguments)
+                // golem saves these with each task it queues, and launchd gives apps none of them.
+                .envs(ledger::load_agent_environment())
                 .env("PATH", &self.path_variable)
                 .stdin(Stdio::null())
                 .stdout(output_file.try_clone()?)

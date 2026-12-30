@@ -28,6 +28,7 @@ use crate::board::{
 use crate::golem_cli::{self, Golem};
 use crate::ledger::{self, Status};
 use crate::macos;
+use crate::new_task::wrapped_index;
 use crate::theme::{self, MONO_FONT, Theme};
 use crate::zoom::{self, px};
 use new_task_sheet::{NEW_TASK_PANEL_HEIGHT, NewTaskSheet};
@@ -1061,9 +1062,8 @@ impl BoardView {
 
     fn move_tab(&mut self, delta: isize, cx: &mut Context<Self>) {
         let tabs = self.tabs();
-        let index = tabs.iter().position(|tab| *tab == self.tab).unwrap_or(0) as isize;
-        let next = (index + delta).rem_euclid(tabs.len() as isize) as usize;
-        self.set_tab(tabs[next], cx);
+        let index = tabs.iter().position(|tab| *tab == self.tab).unwrap_or(0);
+        self.set_tab(tabs[wrapped_index(index, delta, tabs.len())], cx);
     }
 
     fn set_expanded(&mut self, is_expanded: bool, cx: &mut Context<Self>) {
@@ -2037,8 +2037,8 @@ impl BoardView {
         match key {
             KEY_ESCAPE => self.set_palette(None, cx),
             KEY_DOWN | KEY_UP if !items.is_empty() => {
-                let step = if key == KEY_DOWN { 1 } else { items.len() - 1 };
-                palette.index = (palette.index + step) % items.len();
+                let delta = if key == KEY_DOWN { 1 } else { -1 };
+                palette.index = wrapped_index(palette.index, delta, items.len());
                 self.palette_scroll
                     .scroll_to_item(palette_child_index(&items, palette.index));
             }

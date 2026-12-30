@@ -5,6 +5,7 @@ use serde::Deserialize;
 
 pub const LEDGER_FILE_NAME: &str = "tasks.json";
 const ACCOUNTS_FILE_NAME: &str = "accounts.json";
+const SETTINGS_FILE_NAME: &str = "settings.json";
 pub const PROGRESS_DIRECTORY_NAME: &str = "progress";
 pub const BACKEND_CLAUDE: &str = "claude";
 pub const BACKEND_CODEX: &str = "codex";
@@ -148,6 +149,12 @@ struct AccountRecords {
     accounts: BTreeMap<u64, Account>,
 }
 
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Settings {
+    agent_environment: BTreeMap<String, String>,
+}
+
 pub fn home_directory() -> PathBuf {
     std::env::home_dir().unwrap_or_else(|| PathBuf::from("/"))
 }
@@ -185,4 +192,13 @@ pub fn load_account_emails() -> AccountEmails {
         .into_iter()
         .map(|(number, account)| (number, account.email))
         .collect()
+}
+
+/// The locale and `CODEX_HOME` that `golem agent install` saved from the user's shell.
+pub fn load_agent_environment() -> BTreeMap<String, String> {
+    std::fs::read_to_string(state_directory().join(SETTINGS_FILE_NAME))
+        .ok()
+        .and_then(|text| serde_json::from_str::<Settings>(&text).ok())
+        .unwrap_or_default()
+        .agent_environment
 }
