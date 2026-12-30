@@ -123,8 +123,8 @@ const KEY_ENTER: &str = "enter";
 const KEY_DOWN: &str = "down";
 const KEY_UP: &str = "up";
 const KEY_BACKSPACE: &str = "backspace";
-/// Tells `edit_input` the text was pasted, so it may span lines.
-const KEY_PASTE: &str = "paste";
+/// Inserts text that may span lines.
+const KEY_INSERT: &str = "insert";
 const TAB_COLUMNS: [Column; 3] = [Column::Queued, Column::Running, Column::Review];
 const ATTENTION_ORDER: [Column; 4] = [
     Column::Review,
@@ -2461,8 +2461,8 @@ fn edit_input(
         return true;
     }
     let is_deleting = matches!(key, KEY_BACKSPACE | "delete" | "word-backspace");
-    let is_pasting = key == KEY_PASTE && !typed.is_empty();
-    if !is_deleting && !is_pasting && !is_printable(typed) {
+    let is_inserting = key == KEY_INSERT && !typed.is_empty();
+    if !is_deleting && !is_inserting && !is_printable(typed) {
         return false;
     }
     *anchor = None;

@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
@@ -194,9 +194,13 @@ pub fn load_account_emails() -> AccountEmails {
         .collect()
 }
 
+pub fn settings_path() -> PathBuf {
+    state_directory().join(SETTINGS_FILE_NAME)
+}
+
 /// The locale and `CODEX_HOME` that `golem agent install` saved from the user's shell.
-pub fn load_agent_environment() -> BTreeMap<String, String> {
-    std::fs::read_to_string(state_directory().join(SETTINGS_FILE_NAME))
+pub fn load_agent_environment(settings_path: &Path) -> BTreeMap<String, String> {
+    std::fs::read_to_string(settings_path)
         .ok()
         .and_then(|text| serde_json::from_str::<Settings>(&text).ok())
         .unwrap_or_default()

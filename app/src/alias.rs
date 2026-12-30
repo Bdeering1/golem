@@ -186,11 +186,10 @@ fn parse_run_arguments(arguments: &[String], folder: Option<&Path>) -> Expansion
         } else if name == "--then" {
             // `--then LABEL PROMPT` or `--then PROMPT`: the prompt comes last.
             let mut step = inline_value;
-            while step.is_none() || !word.contains('=') {
-                let Some(value) = words.next_if(|word| !is_option(word)) else {
-                    break;
-                };
-                step = Some(value.clone());
+            if step.is_none() {
+                while let Some(value) = words.next_if(|word| !is_option(word)) {
+                    step = Some(value.clone());
+                }
             }
             expansion.then.extend(step);
         } else if VALUE_OPTIONS.contains(&name) {

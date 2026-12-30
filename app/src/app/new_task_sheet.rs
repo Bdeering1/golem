@@ -421,7 +421,7 @@ impl BoardView {
         let highlighted = highlighted.map(|alias| alias.name.clone());
         match (key, sheet.task.field) {
             (KEY_ENTER, Field::Step(_)) if event.keystroke.modifiers.shift => {
-                self.edit_active_input(KEY_PASTE, "\n");
+                self.edit_active_input(KEY_INSERT, "\n");
             }
             (KEY_ENTER, _) => self.queue_new_task(window, cx),
             (KEY_DOWN, _) => self.move_in_new_task(1),
@@ -472,7 +472,7 @@ impl BoardView {
                 text.split_whitespace().collect::<Vec<_>>().join(" ")
             }
         };
-        self.edit_active_input(KEY_PASTE, &text);
+        self.edit_active_input(KEY_INSERT, &text);
     }
 
     // ---- rendering --------------------------------------------------------------------------

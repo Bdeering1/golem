@@ -59,6 +59,7 @@ pub struct Golem {
     pub executable: Option<PathBuf>,
     pub path_variable: String,
     pub terminal_app: String,
+    pub settings_path: PathBuf,
     /// Why `app.toml` was ignored, if it couldn't be parsed.
     pub config_error: Option<String>,
 }
@@ -217,6 +218,7 @@ impl Golem {
             executable,
             path_variable,
             terminal_app,
+            settings_path: ledger::settings_path(),
             config_error,
         }
     }
@@ -240,7 +242,7 @@ impl Golem {
             let status = Command::new(executable)
                 .args(arguments)
                 // golem saves these with each task it queues, and launchd gives apps none of them.
-                .envs(ledger::load_agent_environment())
+                .envs(ledger::load_agent_environment(&self.settings_path))
                 .env("PATH", &self.path_variable)
                 .stdin(Stdio::null())
                 .stdout(output_file.try_clone()?)
@@ -437,6 +439,7 @@ mod tests {
             executable: Some(executable_script(directory, "golem", script)),
             path_variable: "/usr/bin:/bin".to_string(),
             terminal_app: DEFAULT_TERMINAL.to_string(),
+            settings_path: directory.join("settings.json"),
             config_error: None,
         }
     }
@@ -481,6 +484,18 @@ mod tests {
             log.unwrap(),
             "-C /work run --file\n- fix \"it\"\ndon't|--then=check it\n"
         );
+    }
+
+    #[test]
+    fn golem_gets_the_saved_environment_but_the_apps_path() {
+        let directory =
+            std::env::temp_dir().join(format!("golem-app-environment-{}", std::process::id()));
+        let golem = golem_running(&directory, "#!/bin/sh\necho \"$CODEX_HOME $PATH\"\n");
+        let settings = r#"{"agent_environment": {"CODEX_HOME": "/codex", "PATH": "/saved"}}"#;
+        std::fs::write(&golem.settings_path, settings).unwrap();
+        let outcome = golem.run(&[], "a1b");
+        std::fs::remove_dir_all(&directory).unwrap();
+        assert_eq!(outcome.message, "/codex /usr/bin:/bin");
     }
 
     #[test]
