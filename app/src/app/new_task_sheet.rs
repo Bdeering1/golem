@@ -25,6 +25,8 @@ const CARET_WIDTH: f32 = 1.5;
 
 pub(super) struct NewTaskSheet {
     pub(super) task: NewTask,
+    /// Why the last Enter queued nothing.
+    error: Option<String>,
     body_scroll: ScrollHandle,
     step_scroll: ScrollHandle,
     /// The alias matches or the folder list; only one shows at a time.
@@ -150,6 +152,7 @@ impl BoardView {
             let selected_folder = selected.map(|task_id| self.snapshot.tasks[task_id].cwd.as_str());
             self.new_task = Some(NewTaskSheet {
                 task: NewTask::new(self.new_task_count, config, folders, selected_folder),
+                error: None,
                 body_scroll: ScrollHandle::new(),
                 step_scroll: ScrollHandle::new(),
                 choice_scroll: ScrollHandle::new(),
@@ -268,13 +271,13 @@ impl BoardView {
         let (golem, request) = match request {
             Ok(request) => request,
             Err(error) => {
-                self.show_message(error, true, None, None, cx);
+                sheet.error = Some(error);
                 return;
             }
         };
         sheet.task.is_queuing = true;
+        sheet.error = None;
         let task_number = sheet.task.id;
-        self.toast = None;
         let job = cx
             .background_executor()
             .spawn(async move { golem.queue(&request) });
@@ -291,12 +294,14 @@ impl BoardView {
                         this.reload(cx);
                         this.select_queued_task(&task_id, cx);
                     }
-                    Err(message) => {
-                        if let Some(sheet) = sheet {
+                    Err(message) => match sheet {
+                        Some(sheet) => {
                             sheet.task.is_queuing = false;
+                            sheet.error = Some(message);
+                            cx.notify();
                         }
-                        this.show_message(message, true, None, None, cx);
-                    }
+                        None => this.show_message(message, true, None, None, cx),
+                    },
                 }
             });
         })
@@ -408,8 +413,6 @@ impl BoardView {
             return;
         };
         if key == KEY_ESCAPE {
-            // The error it shows is most likely golem rejecting this task.
-            self.toast.take_if(|toast| toast.is_error);
             self.close_new_task(cx);
             return;
         }
@@ -800,7 +803,7 @@ impl BoardView {
             (false, None) => "Choose folder",
             (false, Some(_)) => "Queue",
         };
-        let max_height = self.panel_height() - f64::from(SHEET_TOP) * 2. - TOAST_ROW_HEIGHT;
+        let max_height = self.panel_height() - f64::from(SHEET_TOP) * 2.;
         let body = div()
             .id("new-task-body")
             .flex_1()
@@ -821,6 +824,18 @@ impl BoardView {
             .children(steps)
             .child(folder.border_t_1().border_color(theme.line))
             .child(timing);
+        let error = sheet.error.clone().map(|error| {
+            let error_icon = icon(theme::status_icon(Status::Failed), 12., theme.red);
+            div()
+                .flex()
+                .flex_none()
+                .gap(px(8.))
+                .px(px(SIDE_PADDING))
+                .pt(px(6.))
+                .text_size(px(12.))
+                .child(div().flex_none().pt(px(3.)).child(error_icon))
+                .child(div().flex_1().min_w_0().child(error))
+        });
         let buttons = div()
             .flex()
             .flex_none()
@@ -877,6 +892,7 @@ impl BoardView {
                         .border_color(theme.line)
                         .on_click(|_, _, cx| cx.stop_propagation())
                         .child(body)
+                        .children(error)
                         .child(buttons),
                 )
                 .into_any_element(),

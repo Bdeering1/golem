@@ -4973,7 +4973,7 @@ impl Render for BoardView {
             .child(self.render_tabs(&theme, cx))
             .child(self.render_list(&theme, cx))
             .when_some(
-                (self.toast.as_ref()).filter(|toast| toast.is_error && self.new_task.is_none()),
+                self.toast.as_ref().filter(|toast| toast.is_error),
                 |this, toast| {
                     let toast_element = self.render_toast(toast, &theme, cx);
                     if self.is_toast_in_row() {
@@ -5017,11 +5017,6 @@ impl Render for BoardView {
         }
         if let Some(new_task) = self.render_new_task(&theme, cx) {
             root = root.child(new_task);
-            // Over the scrim, so the error can be read and opened without closing the prompt.
-            if let Some(toast) = self.toast.as_ref().filter(|toast| toast.is_error) {
-                let toast = self.render_toast(toast, &theme, cx);
-                root = root.child(div().absolute().left_0().bottom_0().w_full().child(toast));
-            }
         }
         if let Some(pending) = &self.pending {
             root = root.child(self.render_confirm(pending, &theme, cx));
