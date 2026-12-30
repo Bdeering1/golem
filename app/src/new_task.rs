@@ -48,6 +48,13 @@ pub struct RunRequest {
     pub arguments: Vec<String>,
 }
 
+#[derive(Default)]
+pub struct FolderPicker {
+    pub query: TextInput,
+    /// The highlighted row: a matching folder, or after them the row for the folder dialog.
+    pub index: usize,
+}
+
 pub struct NewTask {
     pub id: u64,
     pub config: GolemConfig,
@@ -55,8 +62,9 @@ pub struct NewTask {
     pub steps: Vec<TextInput>,
     pub field: Field,
     pub folders: Vec<String>,
-    /// `None` while the row that opens the folder dialog is picked.
+    /// `None` until one is picked.
     pub folder: Option<String>,
+    pub folder_picker: Option<FolderPicker>,
     pub timing: Timing,
     pub time: TextInput,
     pub match_index: usize,
@@ -96,8 +104,19 @@ pub fn task_folders(tasks: &Tasks) -> Vec<String> {
         .collect()
 }
 
+/// The folder's name and its parent's path.
+pub fn folder_text(folder: &str) -> (String, String) {
+    let path = Path::new(folder);
+    let name = path.file_name().unwrap_or(path.as_os_str());
+    let parent = path.parent().map(|parent| parent.display().to_string());
+    (
+        name.to_string_lossy().into_owned(),
+        board::display_directory(&parent.unwrap_or_default()),
+    )
+}
+
 impl NewTask {
-    /// `folders` that no longer exist are left out.
+    /// Starts with the folder picker open. `folders` that no longer exist are left out.
     pub fn new(
         id: u64,
         config: GolemConfig,
@@ -111,6 +130,7 @@ impl NewTask {
             field: Field::Step(0),
             folders: Vec::new(),
             folder: None,
+            folder_picker: None,
             timing: Timing::Now,
             time: TextInput::default(),
             match_index: 0,
@@ -118,11 +138,7 @@ impl NewTask {
             is_choosing_folder: false,
         };
         new_task.add_folders(folders);
-        if let Some(selected) = selected_folder
-            && new_task.folders.iter().any(|folder| folder == selected)
-        {
-            new_task.folder = Some(selected.to_string());
-        }
+        new_task.open_folder_picker(selected_folder);
         new_task
     }
 
@@ -133,14 +149,10 @@ impl NewTask {
     // ---- folders ----------------------------------------------------------------------------
 
     pub fn add_folders(&mut self, folders: Vec<String>) {
-        let was_empty = self.folders.is_empty();
         for folder in folders {
             if !self.folders.contains(&folder) && Path::new(&folder).is_dir() {
                 self.folders.push(folder);
             }
-        }
-        if was_empty {
-            self.folder = self.folders.first().cloned();
         }
     }
 
@@ -149,26 +161,53 @@ impl NewTask {
             self.folders.insert(0, folder.clone());
         }
         self.folder = Some(folder);
+        self.close_folder_picker();
     }
 
-    /// The picked row of the folder list, whose last row opens the folder dialog.
-    pub fn folder_index(&self) -> usize {
-        (self.folders.iter())
-            .position(|folder| Some(folder) == self.folder.as_ref())
-            .unwrap_or(self.folders.len())
+    /// Opens the picker with `highlighted` highlighted if it's listed, or else the first folder.
+    pub fn open_folder_picker(&mut self, highlighted: Option<&str>) {
+        let index = (self.folders.iter()).position(|folder| Some(folder.as_str()) == highlighted);
+        self.folder_picker = Some(FolderPicker {
+            index: index.unwrap_or(0),
+            ..FolderPicker::default()
+        });
     }
 
-    pub fn move_folder(&mut self, delta: isize) {
-        let index = wrapped_index(self.folder_index(), delta, self.folders.len() + 1);
-        self.folder = self.folders.get(index).cloned();
+    pub fn close_folder_picker(&mut self) {
+        self.folder_picker = None;
+        self.field = Field::Step(0);
+    }
+
+    /// The folders whose path contains the picker's search, those whose name does first.
+    pub fn folder_matches(&self) -> Vec<&str> {
+        let query = self.folder_picker.as_ref().map(|picker| &picker.query.text);
+        let query = query.map_or(String::new(), |query| query.trim().to_lowercase());
+        let is_match = |text: String| text.to_lowercase().contains(&query);
+        let mut matches: Vec<&str> = (self.folders.iter().map(String::as_str))
+            .filter(|folder| is_match(board::display_directory(folder)))
+            .collect();
+        matches.sort_by_key(|folder| !is_match(folder_text(folder).0));
+        matches
+    }
+
+    pub fn move_folder_highlight(&mut self, delta: isize) {
+        let row_count = self.folder_matches().len() + 1;
+        if let Some(picker) = self.folder_picker.as_mut() {
+            picker.index = wrapped_index(picker.index, delta, row_count);
+        }
     }
 
     // ---- fields -----------------------------------------------------------------------------
 
+    /// The folder comes first, so Shift-Tab from the prompt reaches it.
     fn fields(&self) -> Vec<Field> {
         let steps = (0..self.steps.len()).map(Field::Step);
         let timing = (self.locked_timing().is_none()).then_some(Field::Timing);
-        steps.chain([Field::Folder]).chain(timing).collect()
+        [Field::Folder]
+            .into_iter()
+            .chain(steps)
+            .chain(timing)
+            .collect()
     }
 
     pub fn move_field(&mut self, delta: isize) {
@@ -187,6 +226,9 @@ impl NewTask {
     }
 
     pub fn input(&self) -> Option<&TextInput> {
+        if let Some(picker) = &self.folder_picker {
+            return Some(&picker.query);
+        }
         match self.field {
             Field::Step(index) => self.steps.get(index),
             Field::Timing if self.timing == Timing::At => Some(&self.time),
@@ -195,6 +237,9 @@ impl NewTask {
     }
 
     pub fn input_mut(&mut self) -> Option<&mut TextInput> {
+        if let Some(picker) = &mut self.folder_picker {
+            return Some(&mut picker.query);
+        }
         match self.field {
             Field::Step(index) => self.steps.get_mut(index),
             Field::Timing if self.timing == Timing::At => Some(&mut self.time),
@@ -462,15 +507,33 @@ mod tests {
     }
 
     #[test]
-    fn folder_defaults_to_the_selected_tasks_when_listed() {
+    fn folder_picker_highlights_the_selected_tasks_folder_when_listed() {
         let existing = [std::env::temp_dir(), "/".into()].map(|path| path.display().to_string());
         let [first, second] = existing.clone();
         let folders = vec!["/missing-folder".to_string(), first.clone(), second.clone()];
-        let folder = |folders: &[String], selected: Option<&str>| {
-            NewTask::new(1, GolemConfig::default(), folders.to_vec(), selected).folder
+        let highlighted = |folders: &[String], selected: Option<&str>| {
+            let new_task = NewTask::new(1, GolemConfig::default(), folders.to_vec(), selected);
+            let index = new_task.folder_picker.as_ref().unwrap().index;
+            new_task
+                .folder_matches()
+                .get(index)
+                .map(|folder| folder.to_string())
         };
-        assert_eq!(folder(&folders, Some(&second)), Some(second.clone()));
-        assert_eq!(folder(&folders, Some("/missing-folder")), Some(first));
-        assert_eq!(folder(&[], None), None);
+        assert_eq!(highlighted(&folders, Some(&second)), Some(second.clone()));
+        assert_eq!(highlighted(&folders, Some("/missing-folder")), Some(first));
+        assert_eq!(highlighted(&[], None), None);
+    }
+
+    #[test]
+    fn folder_search_lists_name_matches_before_path_matches() {
+        let mut new_task = new_task(&[""]);
+        new_task.folders = ["/src/golem/worktrees/a1", "/src/Golem", "/src/jscout"]
+            .map(String::from)
+            .to_vec();
+        new_task.folder_picker.as_mut().unwrap().query.text = "golem".to_string();
+        assert_eq!(
+            new_task.folder_matches(),
+            ["/src/Golem", "/src/golem/worktrees/a1"]
+        );
     }
 }

@@ -341,6 +341,13 @@ fn kbd(text: &str, theme: &Theme) -> Div {
         .child(text.to_string())
 }
 
+/// A keycap on an accent-filled row or button.
+fn filled_kbd(text: &str, theme: &Theme) -> Div {
+    kbd(text, theme)
+        .bg(gpui::rgba(FILLED_KEYCAP_BACKGROUND))
+        .text_color(theme.on_accent)
+}
+
 fn icon(path: &'static str, size: f32, color: Hsla) -> gpui::Svg {
     svg()
         .path(path)
@@ -4278,10 +4285,13 @@ impl BoardView {
                 FontWeight::MEDIUM
             })
             .child(label)
-            .child(kbd(key, theme).when(is_primary, |this| {
-                this.bg(gpui::rgba(FILLED_KEYCAP_BACKGROUND))
-                    .text_color(theme.on_accent)
-            }))
+            .when(!key.is_empty(), |this| {
+                this.child(if is_primary {
+                    filled_kbd(key, theme)
+                } else {
+                    kbd(key, theme)
+                })
+            })
     }
 
     /// Sheets span the panel less a 12 pt inset, so no header text shows clipped at their sides.
@@ -4720,12 +4730,40 @@ impl BoardView {
             .into_any_element()
     }
 
+    /// The active input as the search field at the top of a sheet.
+    fn render_search_row(
+        &self,
+        id: &'static str,
+        placeholder: &'static str,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let text = if self.active_input().0.is_empty() {
+            div()
+                .text_color(theme.text_3)
+                .child(placeholder)
+                .into_any_element()
+        } else {
+            self.editing_text(id, 14., theme, cx).into_any_element()
+        };
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(8.))
+            .h(px(42.))
+            .px(px(12.))
+            .border_b_1()
+            .border_color(theme.line)
+            .text_size(px(14.))
+            .child(icon(theme::ICON_SEARCH, 14., theme.text_2))
+            .child(div().flex_1().min_w_0().child(text))
+            .child(kbd("esc", theme))
+    }
+
     fn render_palette(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let items = self.palette_items();
         let palette = self.palette.as_ref();
-        let query = palette
-            .map(|palette| palette.query.clone())
-            .unwrap_or_default();
         let current = palette.map_or(0, |palette| {
             palette.index.min(items.len().saturating_sub(1))
         });
@@ -4819,15 +4857,6 @@ impl BoardView {
                     .child("No matches"),
             );
         }
-        let search_text: AnyElement = if query.is_empty() {
-            div()
-                .text_color(theme.text_3)
-                .child("Search actions")
-                .into_any_element()
-        } else {
-            self.editing_text("palette-query", 14., theme, cx)
-                .into_any_element()
-        };
         self.scrim(theme)
             .id("palette")
             .occlude()
@@ -4847,20 +4876,7 @@ impl BoardView {
                     .border_1()
                     .border_color(theme.line)
                     .on_click(|_, _, cx| cx.stop_propagation())
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.))
-                            .h(px(42.))
-                            .px(px(12.))
-                            .border_b_1()
-                            .border_color(theme.line)
-                            .text_size(px(14.))
-                            .child(icon(theme::ICON_SEARCH, 14., theme.text_2))
-                            .child(div().flex_1().min_w_0().child(search_text))
-                            .child(kbd("esc", theme)),
-                    )
+                    .child(self.render_search_row("palette-query", "Search actions", theme, cx))
                     .child(list)
                     .when(is_overflowing, |this| {
                         this.child(

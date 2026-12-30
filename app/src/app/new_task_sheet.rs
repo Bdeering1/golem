@@ -1,13 +1,12 @@
 //! The new task prompt: a sheet over the board that queues a task from the keyboard.
 
 use std::cell::Cell;
-use std::path::Path;
 
 use gpui::{Bounds, PathPromptOptions, TextLayout, canvas, fill, size};
 
 use super::*;
 use crate::alias::{self, AliasTiming};
-use crate::new_task::{Field, NewTask, TIMINGS, Timing, task_folders};
+use crate::new_task::{Field, NewTask, TIMINGS, Timing, folder_text, task_folders};
 
 pub(super) const NEW_TASK_PANEL_HEIGHT: f64 = 460.0;
 const TEXT_SIZE: f32 = 14.0;
@@ -22,6 +21,7 @@ const SIDE_PADDING: f32 = 12.0;
 const ALIAS_NAME_MAX_WIDTH: f32 = 140.0;
 const STEP_LABEL: &str = "Then";
 const CARET_WIDTH: f32 = 1.5;
+const ENTER_SYMBOL: &str = "\u{23ce}";
 
 pub(super) struct NewTaskSheet {
     pub(super) task: NewTask,
@@ -29,7 +29,7 @@ pub(super) struct NewTaskSheet {
     error: Option<String>,
     body_scroll: ScrollHandle,
     step_scroll: ScrollHandle,
-    /// The alias matches or the folder list; only one shows at a time.
+    /// The alias matches or the folder picker's list; only one shows at a time.
     choice_scroll: ScrollHandle,
     /// The edited step's text as last drawn, for moving the caret between lines.
     step_layout: Option<TextLayout>,
@@ -121,16 +121,6 @@ fn dim_text(text: String, is_current: bool, theme: &Theme) -> Div {
         .child(text)
 }
 
-fn folder_text(folder: &str) -> (String, String) {
-    let path = Path::new(folder);
-    let name = path.file_name().unwrap_or(path.as_os_str());
-    let parent = path.parent().map(|parent| parent.display().to_string());
-    (
-        name.to_string_lossy().into_owned(),
-        board::display_directory(&parent.unwrap_or_default()),
-    )
-}
-
 impl BoardView {
     // ---- opening and closing ----------------------------------------------------------------
 
@@ -206,6 +196,28 @@ impl BoardView {
 
     // ---- actions ----------------------------------------------------------------------------
 
+    fn reopen_folder_picker(&mut self) {
+        if let Some(sheet) = self.new_task.as_mut() {
+            let folder = sheet.task.folder.clone();
+            sheet.task.open_folder_picker(folder.as_deref());
+        }
+        self.reveal_new_task_focus();
+    }
+
+    /// Picks the folder in this row of the picker, or opens the folder dialog from the last row.
+    fn pick_folder_row(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(sheet) = self.new_task.as_mut() else {
+            return;
+        };
+        let folder = (sheet.task.folder_matches().get(index)).map(|folder| folder.to_string());
+        let Some(folder) = folder else {
+            self.choose_folder(window, cx);
+            return;
+        };
+        sheet.task.pick_folder(folder);
+        self.reveal_new_task_field();
+    }
+
     /// Opens the macOS folder dialog. The board hides meanwhile, since it floats above dialogs.
     fn choose_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(sheet) = self.new_task.as_mut() else {
@@ -248,7 +260,7 @@ impl BoardView {
         .detach();
     }
 
-    fn queue_new_task(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn queue_new_task(&mut self, cx: &mut Context<Self>) {
         let Some(sheet) = self.new_task.as_mut() else {
             return;
         };
@@ -256,7 +268,6 @@ impl BoardView {
             return;
         }
         let Some(folder) = sheet.task.folder.clone() else {
-            self.choose_folder(window, cx);
             return;
         };
         if sheet.task.steps[0].is_blank() {
@@ -326,7 +337,7 @@ impl BoardView {
         let Some(sheet) = self.new_task.as_mut() else {
             return;
         };
-        if sheet.task.is_queuing {
+        if sheet.task.is_queuing || sheet.task.folder_picker.is_some() {
             return;
         }
         sheet.task.add_step();
@@ -375,10 +386,13 @@ impl BoardView {
 
     // ---- keyboard ---------------------------------------------------------------------------
 
-    /// After an edit: highlights the first alias match.
+    /// After an edit: highlights the first match.
     pub(super) fn after_new_task_edit(&mut self) {
         if let Some(sheet) = self.new_task.as_mut() {
             sheet.task.match_index = 0;
+            if let Some(picker) = sheet.task.folder_picker.as_mut() {
+                picker.index = 0;
+            }
         }
     }
 
@@ -390,13 +404,17 @@ impl BoardView {
         if sheet.task.is_queuing {
             return;
         }
+        if sheet.task.folder_picker.is_some() {
+            sheet.task.move_folder_highlight(delta);
+            return;
+        }
         let match_count = sheet.task.matches().len();
         match sheet.task.field {
             Field::Step(_) if match_count > 0 => {
                 sheet.task.match_index = wrapped_index(sheet.task.match_index, delta, match_count);
             }
             Field::Step(_) => sheet.move_caret_by_line(delta),
-            Field::Folder => sheet.task.move_folder(delta),
+            Field::Folder => {}
             Field::Timing => sheet.task.move_timing(delta),
         }
     }
@@ -412,6 +430,20 @@ impl BoardView {
         let Some(sheet) = self.new_task.as_mut() else {
             return;
         };
+        if let Some(picker) = &sheet.task.folder_picker {
+            let index = picker.index;
+            match key {
+                KEY_ESCAPE if sheet.task.folder.is_none() => self.close_new_task(cx),
+                KEY_ESCAPE => sheet.task.close_folder_picker(),
+                KEY_ENTER => self.pick_folder_row(index, window, cx),
+                KEY_DOWN => self.move_in_new_task(1),
+                KEY_UP => self.move_in_new_task(-1),
+                _ => {
+                    self.edit_active_input(key, typed);
+                }
+            }
+            return;
+        }
         if key == KEY_ESCAPE {
             self.close_new_task(cx);
             return;
@@ -426,7 +458,8 @@ impl BoardView {
             (KEY_ENTER, Field::Step(_)) if event.keystroke.modifiers.shift => {
                 self.edit_active_input(KEY_INSERT, "\n");
             }
-            (KEY_ENTER, _) => self.queue_new_task(window, cx),
+            (KEY_ENTER, Field::Folder) => self.reopen_folder_picker(),
+            (KEY_ENTER, _) => self.queue_new_task(cx),
             (KEY_DOWN, _) => self.move_in_new_task(1),
             (KEY_UP, _) => self.move_in_new_task(-1),
             ("tab", _) => match highlighted {
@@ -467,12 +500,14 @@ impl BoardView {
         if sheet.task.is_queuing {
             return;
         }
-        let text = match sheet.task.field {
-            Field::Step(_) => text.replace("\r\n", "\n"),
-            Field::Folder => return,
-            Field::Timing => {
+        let single_line_text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let text = match (&sheet.task.folder_picker, sheet.task.field) {
+            (Some(_), _) => single_line_text,
+            (None, Field::Step(_)) => text.replace("\r\n", "\n"),
+            (None, Field::Folder) => return,
+            (None, Field::Timing) => {
                 sheet.task.timing = Timing::At;
-                text.split_whitespace().collect::<Vec<_>>().join(" ")
+                single_line_text
             }
         };
         self.edit_active_input(KEY_INSERT, &text);
@@ -615,11 +650,8 @@ impl BoardView {
                     theme,
                 ))
                 .when(is_current, |this| {
-                    this.child(sheet.choice_revealer()).child(
-                        kbd("\u{21e5}", theme)
-                            .bg(gpui::rgba(FILLED_KEYCAP_BACKGROUND))
-                            .text_color(theme.on_accent),
-                    )
+                    this.child(sheet.choice_revealer())
+                        .child(filled_kbd("\u{21e5}", theme))
                 })
         });
         Some(
@@ -653,21 +685,10 @@ impl BoardView {
         Some(div().children(prompt).children(steps))
     }
 
-    fn render_folder(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<Div> {
-        let sheet = self.new_task.as_ref()?;
-        let folder_index = sheet.task.folder_index();
-        let choose_label = if sheet.task.folders.is_empty() {
-            "Choose folder\u{2026}"
-        } else {
-            "Other folder\u{2026}"
-        };
-        let folder_row = |index: usize, is_current: bool| {
-            let row = choice_row(("folder", index), is_current, theme);
-            let Some(folder) = sheet.task.folders.get(index) else {
-                return row.child(choose_label);
-            };
-            let (name, parent) = folder_text(folder);
-            row.child(
+    fn folder_row(folder: &str, index: usize, is_current: bool, theme: &Theme) -> Stateful<Div> {
+        let (name, parent) = folder_text(folder);
+        choice_row(("folder", index), is_current, theme)
+            .child(
                 div()
                     .min_w_0()
                     .truncate()
@@ -675,48 +696,52 @@ impl BoardView {
                     .child(name),
             )
             .child(dim_text(parent, is_current, theme).text_ellipsis_start())
-        };
-        let row = labelled_row("Folder", theme);
-        if sheet.task.field != Field::Folder {
-            let shown = folder_row(folder_index, false).on_click(cx.listener(
-                |this, _: &ClickEvent, _, cx| {
-                    this.focus_new_task_field(Field::Folder);
-                    cx.notify();
-                },
-            ));
-            return Some(
-                row.items_center()
-                    .child(shown.flex_1().min_w_0().ml(px(-CHOICE_PADDING))),
-            );
-        }
-        let rows = (0..=sheet.task.folders.len()).map(|index| {
-            let is_current = index == folder_index;
-            let row = folder_row(index, is_current)
-                .when(is_current, |this| this.child(sheet.choice_revealer()));
-            row.on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                let Some(sheet) = this.new_task.as_mut() else {
-                    return;
-                };
-                sheet.task.folder = sheet.task.folders.get(index).cloned();
-                if sheet.task.folder.is_none() {
-                    this.choose_folder(window, cx);
-                }
+    }
+
+    fn render_folder(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<Div> {
+        let task = &self.new_task.as_ref()?.task;
+        let is_focused = task.field == Field::Folder;
+        let row = Self::folder_row(task.folder.as_deref()?, 0, is_focused, theme)
+            .flex_1()
+            .min_w_0()
+            .ml(px(-CHOICE_PADDING))
+            .when(is_focused, |this| {
+                this.child(filled_kbd(ENTER_SYMBOL, theme))
+            })
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                this.reopen_folder_picker();
                 cx.notify();
-            }))
-        });
-        Some(
-            row.child(
-                div()
-                    .id("folders")
-                    .ml(px(-CHOICE_PADDING))
-                    .flex_1()
-                    .min_w_0()
-                    .max_h(px(CHOICE_LIST_MAX_HEIGHT))
-                    .overflow_y_scroll()
-                    .track_scroll(&sheet.choice_scroll)
-                    .children(rows),
-            ),
-        )
+            }));
+        Some(labelled_row("Folder", theme).items_center().child(row))
+    }
+
+    fn render_folder_picker(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<Div> {
+        let sheet = self.new_task.as_ref()?;
+        let current = sheet.task.folder_picker.as_ref()?.index;
+        let folders = sheet.task.folder_matches();
+        let dialog_row = choice_row("other-folder", current == folders.len(), theme)
+            .child("Other folder\u{2026}");
+        let rows = (folders.iter().enumerate())
+            .map(|(index, folder)| Self::folder_row(folder, index, index == current, theme))
+            .chain([dialog_row])
+            .enumerate()
+            .map(|(index, row)| {
+                row.when(index == current, |this| this.child(sheet.choice_revealer()))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.pick_folder_row(index, window, cx);
+                        cx.notify();
+                    }))
+            });
+        let list = div()
+            .id("folders")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .track_scroll(&sheet.choice_scroll)
+            .p(px(5.))
+            .children(rows);
+        let search = self.render_search_row("folder-query", "Search folders", theme, cx);
+        Some(div().flex().flex_col().min_h_0().child(search).child(list))
     }
 
     fn render_timing(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<Div> {
@@ -786,6 +811,39 @@ impl BoardView {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        let max_height = self.panel_height() - f64::from(SHEET_TOP) * 2.;
+        let content = match self.render_folder_picker(theme, cx) {
+            Some(picker) => picker,
+            None => self.render_task_prompt(theme, cx)?,
+        };
+        Some(
+            self.scrim(theme)
+                .id("new-task")
+                .occlude()
+                .pt(px(SHEET_TOP))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    let is_blank = |sheet: &NewTaskSheet| sheet.task.is_blank();
+                    if this.new_task.as_ref().is_some_and(is_blank) {
+                        this.close_new_task(cx);
+                    }
+                }))
+                .child(
+                    content
+                        .id("new-task-box")
+                        .w(px(self.sheet_width(SMALL_SHEET_MAX_WIDTH)))
+                        .max_h(px(max_height as f32))
+                        .rounded(px(12.))
+                        .overflow_hidden()
+                        .bg(theme.panel)
+                        .border_1()
+                        .border_color(theme.line)
+                        .on_click(|_, _, cx| cx.stop_propagation()),
+                )
+                .into_any_element(),
+        )
+    }
+
+    fn render_task_prompt(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Option<Div> {
         let step_count = self.new_task.as_ref()?.task.steps.len();
         let prompt = self.render_step_input(0, theme, cx);
         let steps: Vec<Div> = (1..step_count)
@@ -798,12 +856,17 @@ impl BoardView {
         let folder = self.render_folder(theme, cx)?;
         let timing = self.render_timing(theme, cx)?;
         let sheet = self.new_task.as_ref()?;
-        let queue_label = match (sheet.task.is_queuing, &sheet.task.folder) {
-            (true, _) => "Queuing",
-            (false, None) => "Choose folder",
-            (false, Some(_)) => "Queue",
+        let queue_label = if sheet.task.is_queuing {
+            "Queuing"
+        } else {
+            "Queue"
         };
-        let max_height = self.panel_height() - f64::from(SHEET_TOP) * 2.;
+        // On the folder, Return opens the picker instead.
+        let queue_key = if sheet.task.field == Field::Folder {
+            ""
+        } else {
+            ENTER_SYMBOL
+        };
         let body = div()
             .id("new-task-body")
             .flex_1()
@@ -856,46 +919,24 @@ impl BoardView {
                 Self::sheet_button(
                     "queue",
                     queue_label.to_string(),
-                    "\u{23ce}",
+                    queue_key,
                     true,
                     false,
                     theme,
                 )
                 .when(sheet.task.is_queuing, |this| this.opacity(0.55))
-                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                    this.queue_new_task(window, cx);
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.queue_new_task(cx);
                     cx.notify();
                 })),
             );
         Some(
-            self.scrim(theme)
-                .id("new-task")
-                .occlude()
-                .pt(px(SHEET_TOP))
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    let is_blank = |sheet: &NewTaskSheet| sheet.task.is_blank();
-                    if this.new_task.as_ref().is_some_and(is_blank) {
-                        this.close_new_task(cx);
-                    }
-                }))
-                .child(
-                    div()
-                        .id("new-task-box")
-                        .w(px(self.sheet_width(SMALL_SHEET_MAX_WIDTH)))
-                        .max_h(px(max_height as f32))
-                        .flex()
-                        .flex_col()
-                        .rounded(px(12.))
-                        .overflow_hidden()
-                        .bg(theme.panel)
-                        .border_1()
-                        .border_color(theme.line)
-                        .on_click(|_, _, cx| cx.stop_propagation())
-                        .child(body)
-                        .children(error)
-                        .child(buttons),
-                )
-                .into_any_element(),
+            div()
+                .flex()
+                .flex_col()
+                .child(body)
+                .children(error)
+                .child(buttons),
         )
     }
 }
