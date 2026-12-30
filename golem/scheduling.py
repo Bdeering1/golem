@@ -18,6 +18,8 @@ from golem import (
 from golem.backends import claude_hooks, common, registry
 from golem.worktrees import task_directories
 
+AT_RESET = "reset"
+
 
 def new_session_id() -> str:
     return str(uuid.uuid4())
@@ -120,7 +122,7 @@ def cancel_task(task_id: str) -> int:
 def scheduled_time(value: str) -> datetime:
     parsed = usage_windows.parsed_time(value)
     if parsed is None:
-        raise SystemExit('golem: --at expects a time like 9pm or "8:30am tomorrow"')
+        raise SystemExit('golem: --at expects a time like 9pm or "8:30am tomorrow", or reset')
     time_of_day, is_tomorrow = parsed
     now = datetime.now(UTC)
     when = datetime.combine(now.astimezone().date(), time_of_day)
@@ -166,7 +168,7 @@ def retryable_task(tasks: ledger.Tasks, task_id: str) -> ledger.Task:
     return task
 
 
-def retry_task(task_id: str, *, is_now: bool, at_text: str | None) -> int:
+def retry_task(task_id: str, *, at_text: str | None) -> int:
     tasks = ledger.load_tasks()
     retryable = retryable_task(tasks, task_id)
     task_directories.reject_missing_worktree(retryable, ledger.load_worktrees())
@@ -176,7 +178,6 @@ def retry_task(task_id: str, *, is_now: bool, at_text: str | None) -> int:
         planned_execution_time(
             registry.task_usage_backend(retryable),
             usage_environment,
-            is_now=is_now,
             at_text=at_text,
         )
         or datetime.now(UTC).astimezone()
@@ -232,14 +233,13 @@ def scheduled_task(tasks: ledger.Tasks, task_id: str) -> ledger.Task:
     return task
 
 
-def reschedule_task(task_id: str, *, is_now: bool, at_text: str | None) -> int:
+def reschedule_task(task_id: str, *, at_text: str | None) -> int:
     task = scheduled_task(ledger.load_tasks(), task_id)
     launch_agent.require_launch_agent()
     when = (
         planned_execution_time(
             registry.task_usage_backend(task),
             accounts.account_environment(os.environ.copy(), task.get("account")),
-            is_now=is_now,
             at_text=at_text,
         )
         or datetime.now(UTC).astimezone()
@@ -262,12 +262,15 @@ def planned_execution_time(
     backend: common.UsageBackend,
     environment: dict[str, str],
     *,
-    is_now: bool,
     at_text: str | None,
 ) -> datetime | None:
-    if is_now:
+    if at_text is None:
         return None
-    when = backend.next_reset_time(environment) if at_text is None else scheduled_time(at_text)
+    when = (
+        backend.next_reset_time(environment)
+        if at_text.lower() == AT_RESET
+        else scheduled_time(at_text)
+    )
     return None if when is None else rounded_execution_time(when)
 
 
@@ -307,7 +310,6 @@ def schedule_run_task(
     when = planned_execution_time(
         registry.usage_backend(arguments.backend, list(task_args)),
         accounts.account_environment(os.environ.copy(), placement.account),
-        is_now=arguments.now,
         at_text=arguments.at,
     )
     return schedule_new_task(

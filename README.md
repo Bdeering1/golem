@@ -37,11 +37,11 @@ golem uninstall  # keeps your config, task history and worktrees
 
 ## Usage
 
-golem calls each queued session a task. Tasks run unattended, so golem turns off permission prompts unless you pass your own permission flag.
+golem calls each queued session a task. Tasks start right away unless you pass `--at`. They run unattended, so golem turns off permission prompts unless you pass your own permission flag.
 
 ```bash
 # Start a task
-golem run "Fix the login redirect" --label fix-login --now
+golem run "Fix the login redirect" --label fix-login
 
 # Track tasks on a live TUI board
 golem board
@@ -72,6 +72,9 @@ Run `golem --help` for the full list of commands.
 # Run in Codex at 9pm
 golem run "Fix the signup redirect" --backend codex --at 9pm
 
+# Run at the next usage reset
+golem run "Update the API docs" --at reset
+
 # Run a Codex task as a T3 Code thread (--provider defaults to claude)
 golem run "Fix the logout redirect"
   --backend t3
@@ -101,7 +104,7 @@ max_running_tasks = 4 # Tasks that run at once; the default is one per 4 GiB of 
 
 # Shell aliases with template args
 [aliases]
-review = 'run "Review PR {1} and fix what you find" --label review-{1} --now'
+review = 'run "Review PR {1} and fix what you find" --label review-{1}'
 
 # Env variables to set for every task
 [env]

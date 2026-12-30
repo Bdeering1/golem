@@ -306,7 +306,7 @@ def test_gate_runs_on_task_account(installed_launch_agent, add_account, ledger_p
 
 
 def schedule_account_run(ledger_path) -> None:
-    assert cli.main(["run", support.PROMPT, "--account", support.WORK_EMAIL]) == 0
+    assert cli.main(["run", support.PROMPT, "--at", "reset", "--account", support.WORK_EMAIL]) == 0
 
 
 def pause_usage_limited_account_task(ledger_path) -> None:
@@ -316,7 +316,7 @@ def pause_usage_limited_account_task(ledger_path) -> None:
 
 def retry_account_task(ledger_path) -> None:
     support.write_task(ledger_path, ledger.STATUS_FAILED, account=1)
-    assert cli.main(["retry", support.TASK_ID]) == 0
+    assert cli.main(["retry", support.TASK_ID, "--at", "reset"]) == 0
 
 
 def schedule_t3_account_run(ledger_path) -> None:
@@ -325,6 +325,8 @@ def schedule_t3_account_run(ledger_path) -> None:
         support.PROMPT,
         "--backend",
         "t3",
+        "--at",
+        "reset",
         "--account",
         support.WORK_EMAIL,
     ]
@@ -333,7 +335,7 @@ def schedule_t3_account_run(ledger_path) -> None:
 
 def retry_t3_account_task(ledger_path) -> None:
     support.write_task(ledger_path, ledger.STATUS_FAILED, backend=ledger.BACKEND_T3, account=1)
-    assert cli.main(["retry", support.TASK_ID]) == 0
+    assert cli.main(["retry", support.TASK_ID, "--at", "reset"]) == 0
 
 
 @pytest.mark.parametrize(

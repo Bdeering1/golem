@@ -47,8 +47,8 @@ STOP_SECONDS = 10
 @pytest.mark.parametrize(
     ("command", "status"),
     [
-        pytest.param(["run", support.PROMPT], None, id="run"),
-        pytest.param(["retry", support.TASK_ID], ledger.STATUS_FAILED, id="retry"),
+        pytest.param(["run", support.PROMPT, "--at", "reset"], None, id="run"),
+        pytest.param(["retry", support.TASK_ID, "--at", "reset"], ledger.STATUS_FAILED, id="retry"),
     ],
 )
 def test_run_and_retry_require_an_installed_launch_agent(ledger_path, monkeypatch, command, status):
