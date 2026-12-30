@@ -37,7 +37,7 @@ golem uninstall  # keeps your config, task history and worktrees
 
 ## Usage
 
-golem calls each queued session a task. Tasks start right away unless you pass `--at`. They run unattended, so golem turns off permission prompts unless you pass your own permission flag.
+golem calls each queued session a task. Tasks run unattended, so golem turns off permission prompts unless you pass your own permission flag.
 
 ```bash
 # Start a task
