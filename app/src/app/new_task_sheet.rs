@@ -31,8 +31,9 @@ pub(super) struct NewTaskSheet {
     choice_scroll: ScrollHandle,
     /// The edited step's text as last drawn, for moving the caret between lines.
     step_layout: Option<TextLayout>,
-    /// Whether the edited step has scrolled to its caret since the last key.
+    /// Whether these have scrolled to the caret and the highlighted choice since the last key.
     is_caret_revealed: Rc<Cell<bool>>,
+    is_choice_revealed: Rc<Cell<bool>>,
 }
 
 fn timing_label(timing: Timing) -> &'static str {
@@ -52,13 +53,24 @@ fn alias_timing_label(timing: &AliasTiming) -> String {
     }
 }
 
-/// Scrolls just enough to show the caret.
-fn reveal_caret(scroll: &ScrollHandle, caret_top: Pixels, caret_height: Pixels) {
+/// Scrolls just enough to show `target`, unless that was already done.
+fn reveal(
+    scroll: &ScrollHandle,
+    is_revealed: &Cell<bool>,
+    target: Bounds<Pixels>,
+    window: &mut Window,
+) {
+    if is_revealed.replace(true) {
+        return;
+    }
     let viewport = scroll.bounds();
-    let hidden_above = (viewport.top() - caret_top).max(px(0.));
-    let hidden_below = (caret_top + caret_height - viewport.bottom()).max(px(0.));
+    let hidden_above = (viewport.top() - target.top()).max(px(0.));
+    let hidden_below = (target.bottom() - viewport.bottom()).max(px(0.));
     let offset = scroll.offset();
     scroll.set_offset(point(offset.x, offset.y + hidden_above - hidden_below));
+    if scroll.offset() != offset {
+        window.on_next_frame(|window, _| window.refresh());
+    }
 }
 
 fn labelled_row(label: &'static str, theme: &Theme) -> Div {
@@ -81,6 +93,7 @@ fn labelled_row(label: &'static str, theme: &Theme) -> Div {
 fn choice_row(id: impl Into<ElementId>, is_current: bool, theme: &Theme) -> Stateful<Div> {
     div()
         .id(id)
+        .relative()
         .flex_none()
         .flex()
         .items_center()
@@ -143,24 +156,26 @@ impl BoardView {
                 choice_scroll: ScrollHandle::new(),
                 step_layout: None,
                 is_caret_revealed: Rc::default(),
+                is_choice_revealed: Rc::default(),
             });
-            self.refresh_new_task_sources(cx);
+            self.fetch_t3_folders(cx);
         }
         self.place(false, cx);
         cx.notify();
     }
 
-    /// Rereads golem's config, and asks T3 Code for its projects when golem runs tasks there.
     pub(super) fn refresh_new_task_sources(&mut self, cx: &mut Context<Self>) {
-        let Some(sheet) = self.new_task.as_mut() else {
-            return;
-        };
-        sheet.task.config = alias::load_config();
-        let Some(golem) = self
-            .golem
-            .clone()
-            .filter(|_| sheet.task.config.is_t3_default)
-        else {
+        if let Some(sheet) = self.new_task.as_mut() {
+            sheet.task.config = alias::load_config();
+            self.fetch_t3_folders(cx);
+        }
+    }
+
+    /// Adds T3 Code's projects to the folder list when golem runs tasks there by default.
+    fn fetch_t3_folders(&mut self, cx: &mut Context<Self>) {
+        let sheet = self.new_task.as_ref();
+        let is_t3_default = sheet.is_some_and(|sheet| sheet.task.config.is_t3_default);
+        let Some(golem) = self.golem.clone().filter(|_| is_t3_default) else {
             return;
         };
         let job = cx
@@ -242,7 +257,7 @@ impl BoardView {
             self.choose_folder(window, cx);
             return;
         };
-        if sheet.task.steps[0].text.trim().is_empty() {
+        if sheet.task.steps[0].is_blank() {
             sheet.task.field = Field::Step(0);
             return;
         }
@@ -318,8 +333,8 @@ impl BoardView {
     fn complete_alias(&mut self, name: &str) {
         if let Some(sheet) = self.new_task.as_mut() {
             sheet.task.complete(name);
-            sheet.is_caret_revealed.set(false);
         }
+        self.reveal_new_task_focus();
     }
 
     fn focus_new_task_field(&mut self, field: Field) {
@@ -343,19 +358,23 @@ impl BoardView {
             Field::Timing => step_count + 2,
         };
         sheet.body_scroll.scroll_to_item(block_index);
-        sheet
-            .choice_scroll
-            .scroll_to_item(sheet.task.folder_index());
-        sheet.is_caret_revealed.set(false);
+        self.reveal_new_task_focus();
+    }
+
+    /// Scrolls to the caret and the highlighted choice on the next draw.
+    pub(super) fn reveal_new_task_focus(&mut self) {
+        if let Some(sheet) = self.new_task.as_ref() {
+            sheet.is_caret_revealed.set(false);
+            sheet.is_choice_revealed.set(false);
+        }
     }
 
     // ---- keyboard ---------------------------------------------------------------------------
 
-    /// After an edit: highlights the first alias match and scrolls to the caret.
+    /// After an edit: highlights the first alias match.
     pub(super) fn after_new_task_edit(&mut self) {
         if let Some(sheet) = self.new_task.as_mut() {
             sheet.task.match_index = 0;
-            sheet.choice_scroll.scroll_to_item(0);
         }
     }
 
@@ -370,17 +389,10 @@ impl BoardView {
         let match_count = sheet.task.matches().len();
         match sheet.task.field {
             Field::Step(_) if match_count > 0 => {
-                let index = wrapped_index(sheet.task.match_index, delta, match_count);
-                sheet.task.match_index = index;
-                sheet.choice_scroll.scroll_to_item(index);
+                sheet.task.match_index = wrapped_index(sheet.task.match_index, delta, match_count);
             }
             Field::Step(_) => sheet.move_caret_by_line(delta),
-            Field::Folder => {
-                sheet.task.move_folder(delta);
-                sheet
-                    .choice_scroll
-                    .scroll_to_item(sheet.task.folder_index());
-            }
+            Field::Folder => sheet.task.move_folder(delta),
             Field::Timing => sheet.task.move_timing(delta),
         }
     }
@@ -405,7 +417,6 @@ impl BoardView {
         if sheet.task.is_queuing {
             return;
         }
-        sheet.is_caret_revealed.set(false);
         let matches = sheet.task.matches();
         let highlighted = matches.get(sheet.task.match_index);
         let highlighted = highlighted.map(|alias| alias.name.clone());
@@ -448,6 +459,9 @@ impl BoardView {
         let Some(sheet) = self.new_task.as_mut() else {
             return;
         };
+        if sheet.task.is_queuing {
+            return;
+        }
         let text = match sheet.task.field {
             Field::Step(_) => text.replace("\r\n", "\n"),
             Field::Folder => return,
@@ -456,7 +470,6 @@ impl BoardView {
                 text.split_whitespace().collect::<Vec<_>>().join(" ")
             }
         };
-        sheet.is_caret_revealed.set(false);
         self.edit_active_input(KEY_PASTE, &text);
     }
 
@@ -501,15 +514,10 @@ impl BoardView {
         let caret = canvas(
             move |_, window, _| {
                 let position = caret_layout.position_for_index(caret_index)?;
-                let height = caret_layout.line_height();
-                if !is_revealed.replace(true) {
-                    let previous_offset = scroll.offset();
-                    reveal_caret(&scroll, position.y, height);
-                    if scroll.offset() != previous_offset {
-                        window.on_next_frame(|window, _| window.refresh());
-                    }
-                }
-                Some(Bounds::new(position, size(px(CARET_WIDTH), height)))
+                let caret_size = size(px(CARET_WIDTH), caret_layout.line_height());
+                let caret_bounds = Bounds::new(position, caret_size);
+                reveal(&scroll, &is_revealed, caret_bounds, window);
+                Some(caret_bounds)
             },
             move |_, caret_bounds, window, _| {
                 if let Some(caret_bounds) = caret_bounds.filter(|_| is_caret_shown) {
@@ -602,7 +610,7 @@ impl BoardView {
                     theme,
                 ))
                 .when(is_current, |this| {
-                    this.child(
+                    this.child(sheet.choice_revealer()).child(
                         kbd("\u{21e5}", theme)
                             .bg(gpui::rgba(FILLED_KEYCAP_BACKGROUND))
                             .text_color(theme.on_accent),
@@ -671,18 +679,19 @@ impl BoardView {
             );
         }
         let rows = (0..=sheet.task.folders.len()).map(|index| {
-            folder_row(index, index == folder_index).on_click(cx.listener(
-                move |this, _: &ClickEvent, window, cx| {
-                    let Some(sheet) = this.new_task.as_mut() else {
-                        return;
-                    };
-                    sheet.task.folder = sheet.task.folders.get(index).cloned();
-                    if sheet.task.folder.is_none() {
-                        this.choose_folder(window, cx);
-                    }
-                    cx.notify();
-                },
-            ))
+            let is_current = index == folder_index;
+            let row = folder_row(index, is_current)
+                .when(is_current, |this| this.child(sheet.choice_revealer()));
+            row.on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                let Some(sheet) = this.new_task.as_mut() else {
+                    return;
+                };
+                sheet.task.folder = sheet.task.folders.get(index).cloned();
+                if sheet.task.folder.is_none() {
+                    this.choose_folder(window, cx);
+                }
+                cx.notify();
+            }))
         });
         Some(
             row.child(
@@ -868,6 +877,18 @@ impl BoardView {
 }
 
 impl NewTaskSheet {
+    /// A child for the highlighted choice that scrolls the list to it. `scroll_to_item` can't:
+    /// it measures against the list that last used the handle.
+    fn choice_revealer(&self) -> impl IntoElement + use<> {
+        let (scroll, is_revealed) = (self.choice_scroll.clone(), self.is_choice_revealed.clone());
+        canvas(
+            move |bounds, window, _| reveal(&scroll, &is_revealed, bounds, window),
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .inset_0()
+    }
+
     fn move_caret_by_line(&mut self, delta: isize) {
         let (Some(layout), Some(input)) = (&self.step_layout, self.task.input_mut()) else {
             return;

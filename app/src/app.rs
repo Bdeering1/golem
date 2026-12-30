@@ -1882,6 +1882,7 @@ impl BoardView {
         if event.is_held && key == KEY_ENTER {
             return;
         }
+        self.reveal_new_task_focus();
         if modifiers.platform {
             match key {
                 "n" if self.pending.is_none() && self.error_detail.is_none() => {

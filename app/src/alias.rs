@@ -51,6 +51,11 @@ const VALUE_OPTIONS: [&str; 9] = [
     "--after",
 ];
 
+/// What a backslash escapes between double quotes, in a shell and in Python's `shlex`, which
+/// golem splits alias templates with.
+pub const SHELL_QUOTE_ESCAPES: &str = "\"\\$`\n";
+const TEMPLATE_QUOTE_ESCAPES: &str = "\"\\";
+
 static PLACEHOLDER_PATTERN: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\{(\d+)\}").expect("pattern is valid"));
 
@@ -60,7 +65,6 @@ pub struct GolemConfig {
     pub is_t3_default: bool,
 }
 
-/// An alias that queues a task.
 pub struct Alias {
     pub name: String,
     template: Vec<String>,
@@ -100,7 +104,8 @@ pub fn parse_config(text: &str) -> GolemConfig {
 }
 
 /// Splits text as a POSIX shell would, or returns `None` when a quote or escape is unfinished.
-pub fn split_words(text: &str) -> Option<Vec<String>> {
+/// Between double quotes, a backslash escapes only `quote_escapes`.
+pub fn split_words(text: &str, quote_escapes: &str) -> Option<Vec<String>> {
     let mut words = Vec::new();
     let mut word: Option<String> = None;
     let mut chars = text.chars();
@@ -121,9 +126,9 @@ pub fn split_words(text: &str) -> Option<Vec<String>> {
                 match chars.next()? {
                     '"' => break,
                     '\\' => match chars.next()? {
+                        other if !quote_escapes.contains(other) => word.extend(['\\', other]),
                         '\n' => {}
-                        escaped @ ('"' | '\\' | '$' | '`') => word.push(escaped),
-                        other => word.extend(['\\', other]),
+                        escaped => word.push(escaped),
                     },
                     quoted => word.push(quoted),
                 }
@@ -215,7 +220,7 @@ impl Alias {
     /// `None` when the template doesn't queue a task.
     fn new(name: &str, template: &str) -> Option<Alias> {
         // golem rejects a template it can't split, so its preview only needs to be close.
-        let template = split_words(template)
+        let template = split_words(template, TEMPLATE_QUOTE_ESCAPES)
             .unwrap_or_else(|| template.split_whitespace().map(str::to_string).collect());
         run_arguments(&template)?;
         Some(Alias {
@@ -275,7 +280,11 @@ mod tests {
             ("a\\", None),
         ];
         for (text, expected) in cases {
-            assert_eq!(split_words(text), expected.map(words), "{text}");
+            assert_eq!(
+                split_words(text, SHELL_QUOTE_ESCAPES),
+                expected.map(words),
+                "{text}"
+            );
         }
     }
 
@@ -313,9 +322,9 @@ mod tests {
                 expansion("/impl #190 a b", &["/review", "/fix #190"], None),
             ),
             (
-                "run \"/impl {1}\" --now",
+                "run \"/impl {1} \\$5\" --now",
                 &[],
-                expansion("/impl {1}", &[], Some(AliasTiming::Now)),
+                expansion("/impl {1} \\$5", &[], Some(AliasTiming::Now)),
             ),
             (
                 "run --backend codex",

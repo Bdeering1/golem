@@ -422,7 +422,7 @@ class VerbatimMetavarFormatter(argparse.HelpFormatter):
 def add_run_command(add_parser: Callable[..., argparse.ArgumentParser]) -> None:
     run_command = add_parser(
         "run",
-        description=SCHEDULE_DESCRIPTION,
+        description="Starts the task right away unless --at or --after is given.",
         formatter_class=VerbatimMetavarFormatter,
     )
     run_command.add_argument(

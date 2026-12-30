@@ -18,7 +18,7 @@ pub struct TextInput {
 }
 
 impl TextInput {
-    fn is_blank(&self) -> bool {
+    pub fn is_blank(&self) -> bool {
         self.text.trim().is_empty()
     }
 }
@@ -275,7 +275,9 @@ impl NewTask {
         // A quote still being typed counts as closed.
         let words = ["", "\"", "'"]
             .iter()
-            .find_map(|quote| alias::split_words(&format!("{rest}{quote}")))
+            .find_map(|quote| {
+                alias::split_words(&format!("{rest}{quote}"), alias::SHELL_QUOTE_ESCAPES)
+            })
             .unwrap_or_default();
         let (arguments, _) = alias::split_agent_arguments(&words);
         Some(alias.expand(arguments, self.folder.as_deref().map(Path::new)))
@@ -309,7 +311,8 @@ impl NewTask {
                 arguments: options,
             });
         };
-        let words = alias::split_words(rest).ok_or(UNCLOSED_QUOTE_TEXT)?;
+        let words =
+            alias::split_words(rest, alias::SHELL_QUOTE_ESCAPES).ok_or(UNCLOSED_QUOTE_TEXT)?;
         let (alias_arguments, agent_arguments) = alias::split_agent_arguments(&words);
         // golem would take an option for a missing argument; without options it reports it.
         if alias_arguments.len() < alias.required_argument_count() {
@@ -392,13 +395,11 @@ mod tests {
                 ],
             ),
             ("impl 1", Timing::Now, &["impl", "1", "--then=check"]),
-            // The alias's own timing wins.
             (
                 "impl-now 1",
                 Timing::Reset,
                 &["impl-now", "1", "--then=check"],
             ),
-            // golem reports the missing argument.
             ("impl", Timing::Reset, &["impl"]),
         ];
         for (text, timing, arguments) in cases {

@@ -20,7 +20,6 @@ const CONFIG_FILE_NAME: &str = "app.toml";
 const INTERRUPTED_EXIT_STATUS: i32 = 130;
 const SHELL_TIMEOUT: Duration = Duration::from_secs(10);
 const SHELL_POLL_INTERVAL: Duration = Duration::from_millis(50);
-const T3_HOME_VARIABLE: &str = "T3CODE_HOME";
 const T3_REQUEST_TIMEOUT_SECONDS: &str = "5";
 const FALLBACK_DIRECTORIES: [&str; 3] = [".local/bin", "/opt/homebrew/bin", "/usr/local/bin"];
 
@@ -35,6 +34,23 @@ static QUEUED_TASK_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
 #[serde(default)]
 struct Config {
     terminal: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct T3Runtime {
+    origin: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct T3Project {
+    workspace_root: String,
+    deleted_at: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct T3Projects {
+    projects: Vec<T3Project>,
 }
 
 #[derive(Clone, Debug)]
@@ -58,23 +74,6 @@ fn login_shell() -> String {
         .ok()
         .filter(|shell| !shell.is_empty())
         .unwrap_or_else(|| "/bin/zsh".to_string())
-}
-
-#[derive(Deserialize)]
-struct T3Runtime {
-    origin: String,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct T3Project {
-    workspace_root: String,
-    deleted_at: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct T3Projects {
-    projects: Vec<T3Project>,
 }
 
 pub fn config_directory() -> PathBuf {
@@ -294,7 +293,7 @@ impl Golem {
 
     /// The folders of T3 Code's projects, or `None` when T3 Code can't be asked.
     pub fn t3_project_folders(&self) -> Option<Vec<String>> {
-        let t3_home = std::env::var_os(T3_HOME_VARIABLE)
+        let t3_home = std::env::var_os("T3CODE_HOME")
             .map(PathBuf::from)
             .unwrap_or_else(|| ledger::home_directory().join(".t3"));
         let runtime_path = t3_home.join("userdata").join("server-runtime.json");
