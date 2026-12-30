@@ -28,7 +28,7 @@ use crate::board::{
 use crate::golem_cli::{self, Golem};
 use crate::ledger::{self, Status};
 use crate::macos;
-use crate::new_task::wrapped_index;
+use crate::new_task::{FolderTimes, wrapped_index};
 use crate::theme::{self, MONO_FONT, Theme};
 use crate::zoom::{self, px};
 use new_task_sheet::{NEW_TASK_PANEL_HEIGHT, NewTaskSheet};
@@ -272,7 +272,7 @@ pub struct BoardView {
     new_task: Option<NewTaskSheet>,
     new_task_count: u64,
     /// T3 Code's project folders as last fetched, listed until the next fetch finishes.
-    t3_folders: Vec<String>,
+    t3_folders: FolderTimes,
     /// The chain the new task prompt just queued, whose first move until then shows no toast.
     just_queued: Option<(String, Instant)>,
     toast: Option<Toast>,
@@ -489,7 +489,7 @@ impl BoardView {
             palette: None,
             new_task: None,
             new_task_count: 0,
-            t3_folders: Vec::new(),
+            t3_folders: FolderTimes::new(),
             just_queued: None,
             toast: None,
             toast_count: 0,

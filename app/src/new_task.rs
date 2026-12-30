@@ -7,6 +7,8 @@ use crate::alias::{self, Alias, AliasTiming, Expansion, GolemConfig};
 use crate::board;
 use crate::ledger::Tasks;
 
+/// Folders shown until a search is typed, so the row for the folder dialog stays close.
+const RECENT_FOLDER_LIMIT: usize = 10;
 const UNCLOSED_QUOTE_TEXT: &str = "Unclosed quote after the alias";
 
 #[derive(Default)]
@@ -63,7 +65,7 @@ pub struct NewTask {
     /// The prompt, then the steps that run after it.
     pub steps: Vec<TextInput>,
     pub field: Field,
-    pub folders: Vec<String>,
+    folder_times: FolderTimes,
     /// `None` until one is picked.
     pub folder: Option<String>,
     pub folder_picker: Option<FolderPicker>,
@@ -86,24 +88,20 @@ fn is_folder_from_setup(tasks: &Tasks, task_id: &str) -> bool {
     false
 }
 
-/// The folders tasks were queued in, most recently used first.
-pub fn task_folders(tasks: &Tasks) -> Vec<String> {
-    let mut used_at: HashMap<&str, f64> = HashMap::new();
+/// When each folder was last used, in seconds since the epoch.
+pub type FolderTimes = HashMap<String, f64>;
+
+pub fn task_folders(tasks: &Tasks) -> FolderTimes {
+    let mut folder_times = FolderTimes::new();
     for (task_id, task) in tasks {
         if is_folder_from_setup(tasks, task_id) {
             continue;
         }
         let time = task.started_at.as_deref().or(task.due_at.as_deref());
-        let latest = used_at.entry(&task.cwd).or_default();
+        let latest = folder_times.entry(task.cwd.clone()).or_default();
         *latest = latest.max(board::timestamp_seconds(time));
     }
-    let mut folders: Vec<(&str, f64)> = used_at.into_iter().collect();
-    folders.sort_by(|(folder, time), (other, other_time)| {
-        other_time.total_cmp(time).then_with(|| folder.cmp(other))
-    });
-    (folders.into_iter())
-        .map(|(folder, _)| folder.to_string())
-        .collect()
+    folder_times
 }
 
 /// Whether the folder is a git worktree added to another checkout. A submodule's `.git` is a file
@@ -124,21 +122,14 @@ pub fn folder_text(folder: &str) -> (String, String) {
 }
 
 impl NewTask {
-    /// Starts with the folder picker open. `folders` that no longer exist and git worktrees
-    /// are left out.
-    pub fn new(
-        id: u64,
-        config: GolemConfig,
-        folders: Vec<String>,
-        selected_folder: Option<&str>,
-    ) -> NewTask {
-        let mut new_task = NewTask {
+    pub fn new(id: u64, config: GolemConfig) -> NewTask {
+        NewTask {
             id,
             config,
             alias: None,
             steps: vec![TextInput::default()],
             field: Field::Step(0),
-            folders: Vec::new(),
+            folder_times: FolderTimes::new(),
             folder: None,
             folder_picker: None,
             timing: Timing::Now,
@@ -146,10 +137,7 @@ impl NewTask {
             match_index: 0,
             is_queuing: false,
             is_choosing_folder: false,
-        };
-        new_task.add_folders(folders);
-        new_task.open_folder_picker(selected_folder);
-        new_task
+        }
     }
 
     pub fn is_blank(&self) -> bool {
@@ -158,16 +146,18 @@ impl NewTask {
 
     // ---- folders ----------------------------------------------------------------------------
 
-    /// Lists more folders, keeping the picker's highlighted row highlighted.
-    pub fn add_folders(&mut self, folders: Vec<String>) {
+    /// Lists more folders, except git worktrees and those that no longer exist. Keeps the
+    /// picker's highlighted row highlighted.
+    pub fn add_folders(&mut self, folder_times: FolderTimes) {
         let index = self.folder_picker.as_ref().map(|picker| picker.index);
         let previous: Vec<String> = (self.folder_matches().into_iter())
             .map(str::to_string)
             .collect();
-        for folder in folders {
+        for (folder, time) in folder_times {
             let path = Path::new(&folder);
-            if !self.folders.contains(&folder) && path.is_dir() && !is_linked_worktree(path) {
-                self.folders.push(folder);
+            if path.is_dir() && !is_linked_worktree(path) {
+                let latest = self.folder_times.entry(folder).or_insert(time);
+                *latest = latest.max(time);
             }
         }
         let matches = self.folder_matches();
@@ -182,16 +172,15 @@ impl NewTask {
     }
 
     pub fn pick_folder(&mut self, folder: String) {
-        if !self.folders.contains(&folder) {
-            self.folders.insert(0, folder.clone());
-        }
+        (self.folder_times.entry(folder.clone())).or_insert(f64::INFINITY);
         self.folder = Some(folder);
         self.close_folder_picker();
     }
 
     /// Opens the picker with `highlighted` highlighted if it's listed, or else the first folder.
     pub fn open_folder_picker(&mut self, highlighted: Option<&str>) {
-        let index = (self.folders.iter()).position(|folder| Some(folder.as_str()) == highlighted);
+        self.folder_picker = None;
+        let index = (self.folder_matches().iter()).position(|folder| Some(*folder) == highlighted);
         self.folder_picker = Some(FolderPicker {
             index: index.unwrap_or(0),
             ..FolderPicker::default()
@@ -203,16 +192,24 @@ impl NewTask {
         self.field = Field::Step(0);
     }
 
-    /// The folders whose path contains the picker's search, those whose name does first.
+    /// The most recently used folders, or while searching, every folder whose path contains the
+    /// search, those whose name does first.
     pub fn folder_matches(&self) -> Vec<&str> {
         let query = self.folder_picker.as_ref().map(|picker| &picker.query.text);
         let query = query.map_or(String::new(), |query| query.trim().to_lowercase());
         let is_match = |text: String| text.to_lowercase().contains(&query);
-        let mut matches: Vec<&str> = (self.folders.iter().map(String::as_str))
-            .filter(|folder| is_match(board::display_directory(folder)))
+        let mut matches: Vec<(&str, f64)> = (self.folder_times.iter())
+            .filter(|(folder, _)| is_match(board::display_directory(folder)))
+            .map(|(folder, time)| (folder.as_str(), *time))
             .collect();
-        matches.sort_by_key(|folder| !is_match(folder_text(folder).0));
-        matches
+        matches.sort_by(|(folder, time), (other, other_time)| {
+            other_time.total_cmp(time).then_with(|| folder.cmp(other))
+        });
+        matches.sort_by_key(|(folder, _)| !is_match(folder_text(folder).0));
+        if query.is_empty() {
+            matches.truncate(RECENT_FOLDER_LIMIT);
+        }
+        matches.into_iter().map(|(folder, _)| folder).collect()
     }
 
     pub fn move_folder_highlight(&mut self, delta: isize) {
@@ -431,8 +428,7 @@ mod tests {
         impl-now = 'run \"/impl {1}\" --now'\n";
 
     fn new_task(steps: &[&str]) -> NewTask {
-        let mut new_task = NewTask::new(1, alias::parse_config(ALIASES), Vec::new(), None);
-        new_task.close_folder_picker();
+        let mut new_task = NewTask::new(1, alias::parse_config(ALIASES));
         new_task.steps = (steps.iter())
             .map(|text| TextInput {
                 text: text.to_string(),
@@ -526,7 +522,7 @@ mod tests {
     }
 
     #[test]
-    fn folders_are_recent_first_without_those_setup_scripts_chose() {
+    fn task_folders_keep_the_latest_use_without_those_setup_scripts_chose() {
         let task = |cwd: &str, started_at: &str, after: Option<&str>, setup_complete: bool| Task {
             cwd: cwd.to_string(),
             started_at: Some(started_at.to_string()),
@@ -535,95 +531,95 @@ mod tests {
             ..Task::default()
         };
         let tasks = Tasks::from([
-            (
-                "a".into(),
-                task("/a", "2026-12-03T10:00:00+00:00", None, false),
-            ),
-            (
-                "b".into(),
-                task("/b", "2026-12-01T10:00:00+00:00", None, false),
-            ),
-            (
-                "b2".into(),
-                task("/b", "2026-12-04T10:00:00+00:00", None, false),
-            ),
-            (
-                "s".into(),
-                task("/s", "2026-12-05T10:00:00+00:00", None, true),
-            ),
+            ("a".into(), task("/a", "1970-01-01T00:00:03Z", None, false)),
+            ("a2".into(), task("/a", "1970-01-01T00:00:01Z", None, false)),
+            ("s".into(), task("/s", "1970-01-01T00:00:05Z", None, true)),
             (
                 "s-2".into(),
-                task("/s", "2026-12-05T11:00:00+00:00", Some("s"), false),
+                task("/s", "1970-01-01T00:00:06Z", Some("s"), false),
             ),
         ]);
-        assert_eq!(task_folders(&tasks), ["/b", "/a"]);
+        assert_eq!(task_folders(&tasks), folder_times(&[("/a", 3.0)]));
+    }
+
+    fn folder_times(folders: &[(&str, f64)]) -> FolderTimes {
+        (folders.iter())
+            .map(|(folder, time)| (folder.to_string(), *time))
+            .collect()
+    }
+
+    fn highlighted_folder(new_task: &NewTask) -> Option<&str> {
+        let index = new_task.folder_picker.as_ref().unwrap().index;
+        new_task.folder_matches().get(index).copied()
     }
 
     #[test]
     fn folder_picker_highlights_the_selected_tasks_folder_when_listed() {
-        let existing = [std::env::temp_dir(), "/".into()].map(|path| path.display().to_string());
-        let [first, second] = existing.clone();
-        let folders = vec!["/missing-folder".to_string(), first.clone(), second.clone()];
-        let highlighted = |folders: &[String], selected: Option<&str>| {
-            let new_task = NewTask::new(1, GolemConfig::default(), folders.to_vec(), selected);
-            let index = new_task.folder_picker.as_ref().unwrap().index;
-            new_task
-                .folder_matches()
-                .get(index)
-                .map(|folder| folder.to_string())
-        };
-        assert_eq!(highlighted(&folders, Some(&second)), Some(second.clone()));
-        assert_eq!(highlighted(&folders, Some("/missing-folder")), Some(first));
-        assert_eq!(highlighted(&[], None), None);
+        let mut new_task = new_task(&[""]);
+        new_task.open_folder_picker(None);
+        assert_eq!(highlighted_folder(&new_task), None);
+        new_task.folder_times = folder_times(&[("/old", 1.0), ("/new", 2.0)]);
+        for (selected, expected) in [("/old", "/old"), ("/missing", "/new")] {
+            new_task.open_folder_picker(Some(selected));
+            assert_eq!(highlighted_folder(&new_task), Some(expected));
+        }
     }
 
     #[test]
-    fn folder_search_lists_name_matches_before_path_matches() {
+    fn folder_search_covers_every_folder_and_lists_name_matches_first() {
         let mut new_task = new_task(&[""]);
-        new_task.folders = ["/src/golem/worktrees/a1", "/src/Golem", "/src/jscout"]
-            .map(String::from)
-            .to_vec();
+        new_task.folder_times = (0..20)
+            .map(|n| (format!("/src/{n}"), f64::from(n)))
+            .collect();
+        let older = folder_times(&[("/golem/worktrees/a1", -1.0), ("/src/Golem", -2.0)]);
+        new_task.folder_times.extend(older);
         new_task.open_folder_picker(None);
+        let recent = new_task.folder_matches();
+        assert_eq!((recent.len(), recent[0]), (RECENT_FOLDER_LIMIT, "/src/19"));
         new_task.folder_picker.as_mut().unwrap().query.text = "golem".to_string();
         assert_eq!(
             new_task.folder_matches(),
-            ["/src/Golem", "/src/golem/worktrees/a1"]
+            ["/src/Golem", "/golem/worktrees/a1"]
         );
     }
 
     #[test]
     fn folders_added_late_keep_the_highlighted_row() {
-        let [first, second] =
-            [std::env::temp_dir(), "/".into()].map(|path| path.display().to_string());
+        let added = std::env::temp_dir().display().to_string();
         for (listed, index, expected) in [
-            (vec![second.clone()], 0, Some(second.as_str())),
-            (vec![second.clone()], 1, None),
-            (vec![], 0, Some(first.as_str())),
+            (&[("/", 1.0)][..], 0, Some("/")),
+            (&[("/", 1.0)], 1, None),
+            (&[], 0, Some(added.as_str())),
         ] {
             let mut new_task = new_task(&[""]);
-            new_task.folders = listed;
+            new_task.folder_times = folder_times(listed);
             new_task.open_folder_picker(None);
-            let picker = new_task.folder_picker.as_mut().unwrap();
-            picker.query.text = "/".to_string();
-            picker.index = index;
-            new_task.add_folders(vec![first.clone()]);
-            let index = new_task.folder_picker.as_ref().unwrap().index;
-            assert_eq!(new_task.folder_matches().get(index).copied(), expected);
+            new_task.folder_picker.as_mut().unwrap().index = index;
+            new_task.add_folders(folder_times(&[(&added, 2.0)]));
+            assert_eq!(highlighted_folder(&new_task), expected);
         }
     }
 
     #[test]
-    fn git_worktrees_are_not_listed() {
+    fn git_worktrees_and_missing_folders_are_not_listed() {
         let root = std::env::temp_dir().join(format!("golem-app-folders-{}", std::process::id()));
-        let folders = [("submodule", "modules"), ("worktree", "worktrees")].map(|(name, kind)| {
-            let folder = root.join(name);
+        let [submodule, worktree] = ["modules", "worktrees"].map(|kind| {
+            let folder = root.join(kind);
             std::fs::create_dir_all(&folder).unwrap();
-            let link = format!("gitdir: /repo/.git/{kind}/{name}\n");
-            std::fs::write(folder.join(".git"), link).unwrap();
+            std::fs::write(
+                folder.join(".git"),
+                format!("gitdir: /repo/.git/{kind}/a\n"),
+            )
+            .unwrap();
             folder.display().to_string()
         });
-        let new_task = NewTask::new(1, GolemConfig::default(), folders.to_vec(), None);
+        let mut new_task = new_task(&[""]);
+        new_task.add_folders(folder_times(&[
+            (&submodule, 1.0),
+            (&worktree, 1.0),
+            ("/missing", 1.0),
+        ]));
         std::fs::remove_dir_all(&root).unwrap();
-        assert_eq!(new_task.folders, folders[..1]);
+        assert_eq!(new_task.folder_matches(), [submodule.as_str()]);
     }
 }

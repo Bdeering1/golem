@@ -1,5 +1,6 @@
 //! Runs `golem` the way the TUI does, from a GUI app that starts without the shell's PATH.
 
+use std::collections::HashMap;
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -10,8 +11,9 @@ use std::time::{Duration, Instant};
 use regex::Regex;
 use serde::Deserialize;
 
+use crate::board;
 use crate::ledger;
-use crate::new_task::RunRequest;
+use crate::new_task::{FolderTimes, RunRequest};
 
 const GOLEM_PREFIX: &str = "golem: ";
 const ENVIRONMENT_MARKER: &str = "__golem_app__";
@@ -20,6 +22,7 @@ const CONFIG_FILE_NAME: &str = "app.toml";
 const INTERRUPTED_EXIT_STATUS: i32 = 130;
 const SHELL_TIMEOUT: Duration = Duration::from_secs(10);
 const SHELL_POLL_INTERVAL: Duration = Duration::from_millis(50);
+const T3_PROTOCOL_HEADER: &str = "x-t3-orchestration-protocol: 2";
 const T3_REQUEST_TIMEOUT_SECONDS: &str = "5";
 const FALLBACK_DIRECTORIES: [&str; 3] = [".local/bin", "/opt/homebrew/bin", "/usr/local/bin"];
 
@@ -44,13 +47,42 @@ struct T3Runtime {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct T3Project {
+    id: String,
     workspace_root: String,
-    deleted_at: Option<String>,
+    created_at: String,
 }
 
 #[derive(Deserialize)]
-struct T3Projects {
+#[serde(rename_all = "camelCase")]
+struct T3Thread {
+    project_id: Option<String>,
+    created_at: String,
+    latest_user_message_at: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct T3Shell {
     projects: Vec<T3Project>,
+    threads: Vec<T3Thread>,
+}
+
+impl T3Shell {
+    /// Each project's folder with its latest message's time, or when the project was added.
+    fn folder_times(self) -> FolderTimes {
+        let mut project_times: HashMap<String, f64> = HashMap::new();
+        for thread in self.threads {
+            let time = thread.latest_user_message_at.unwrap_or(thread.created_at);
+            let latest = (project_times.entry(thread.project_id.unwrap_or_default())).or_default();
+            *latest = latest.max(board::timestamp_seconds(Some(&time)));
+        }
+        (self.projects.into_iter())
+            .map(|project| {
+                let added_at = board::timestamp_seconds(Some(&project.created_at));
+                let used_at = project_times.get(&project.id).copied();
+                (project.workspace_root, used_at.unwrap_or(added_at))
+            })
+            .collect()
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -296,7 +328,7 @@ impl Golem {
     }
 
     /// The folders of T3 Code's projects, or `None` when T3 Code can't be asked.
-    pub fn t3_project_folders(&self) -> Option<Vec<String>> {
+    pub fn t3_project_folders(&self) -> Option<FolderTimes> {
         let t3_home = std::env::var_os("T3CODE_HOME")
             .map(PathBuf::from)
             .unwrap_or_else(|| ledger::home_directory().join(".t3"));
@@ -312,9 +344,10 @@ impl Golem {
             .filter(|output| output.status.success())?;
         // The token goes through stdin, since other processes can read arguments.
         let mut request = Command::new("curl")
-            .args(["--silent", "--fail", "--header", "@-", "--max-time"])
+            .args(["--silent", "--fail", "--header", "@-"])
+            .args(["--header", T3_PROTOCOL_HEADER, "--max-time"])
             .arg(T3_REQUEST_TIMEOUT_SECONDS)
-            .arg(format!("{}/api/projects", runtime.origin))
+            .arg(format!("{}/api/orchestration/shell", runtime.origin))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -323,11 +356,8 @@ impl Golem {
         let token = String::from_utf8_lossy(&token.stdout).trim().to_string();
         writeln!(request.stdin.take()?, "Authorization: Bearer {token}").ok()?;
         let response = request.wait_with_output().ok()?;
-        let projects: T3Projects = serde_json::from_slice(&response.stdout).ok()?;
-        let folders = (projects.projects.into_iter())
-            .filter(|project| project.deleted_at.is_none())
-            .map(|project| project.workspace_root);
-        Some(folders.collect())
+        let shell: T3Shell = serde_json::from_slice(&response.stdout).ok()?;
+        Some(shell.folder_times())
     }
 
     /// Opens a terminal window that runs `golem pickup <task_id>` and waits for Enter if it fails.

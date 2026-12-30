@@ -133,15 +133,18 @@ impl BoardView {
         self.input = Input::None;
         if self.new_task.is_none() {
             self.new_task_count += 1;
-            let mut folders = task_folders(&self.snapshot.tasks);
             let config = alias::load_config();
-            if config.is_t3_default {
-                folders.extend(self.t3_folders.iter().cloned());
+            let is_t3_default = config.is_t3_default;
+            let mut task = NewTask::new(self.new_task_count, config);
+            task.add_folders(task_folders(&self.snapshot.tasks));
+            if is_t3_default {
+                task.add_folders(self.t3_folders.clone());
             }
             let selected = self.selected_row().map(|row| row.task_id.as_str());
             let selected_folder = selected.map(|task_id| self.snapshot.tasks[task_id].cwd.as_str());
+            task.open_folder_picker(selected_folder);
             self.new_task = Some(NewTaskSheet {
-                task: NewTask::new(self.new_task_count, config, folders, selected_folder),
+                task,
                 error: None,
                 body_scroll: ScrollHandle::new(),
                 step_scroll: ScrollHandle::new(),
