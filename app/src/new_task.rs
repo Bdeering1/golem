@@ -58,7 +58,9 @@ pub struct FolderPicker {
 pub struct NewTask {
     pub id: u64,
     pub config: GolemConfig,
-    /// The prompt or alias, then the steps that run after it.
+    /// The picked alias, whose arguments the first step then holds.
+    pub alias: Option<Alias>,
+    /// The prompt, then the steps that run after it.
     pub steps: Vec<TextInput>,
     pub field: Field,
     pub folders: Vec<String>,
@@ -126,6 +128,7 @@ impl NewTask {
         let mut new_task = NewTask {
             id,
             config,
+            alias: None,
             steps: vec![TextInput::default()],
             field: Field::Step(0),
             folders: Vec::new(),
@@ -143,7 +146,7 @@ impl NewTask {
     }
 
     pub fn is_blank(&self) -> bool {
-        self.steps.iter().all(TextInput::is_blank)
+        self.alias.is_none() && self.steps.iter().all(TextInput::is_blank)
     }
 
     // ---- folders ----------------------------------------------------------------------------
@@ -283,7 +286,7 @@ impl NewTask {
         let caret_index = prompt.text.len() - prompt.caret.min(prompt.text.len());
         let typed = prompt.text[..caret_index].trim_start();
         let is_in_first_word = !typed.is_empty() && !typed.contains(char::is_whitespace);
-        if self.field != Field::Step(0) || !is_in_first_word {
+        if self.alias.is_some() || self.field != Field::Step(0) || !is_in_first_word {
             return Vec::new();
         }
         let word = self.first_word();
@@ -294,33 +297,47 @@ impl NewTask {
         matches
     }
 
-    /// Replaces the first word with the alias and puts the caret after the space that follows.
-    pub fn complete(&mut self, name: &str) {
+    /// Picks a match, which takes the first word's place.
+    pub fn pick_alias(&mut self, alias: Alias) {
         let text = &self.steps[0].text;
-        let rest = text.trim_start()[self.first_word().len()..].trim_start();
+        let arguments = text.trim_start()[self.first_word().len()..].trim_start();
         self.steps[0] = TextInput {
-            text: format!("{name} {rest}"),
-            caret: rest.len(),
+            text: arguments.to_string(),
+            caret: arguments.len(),
             anchor: None,
         };
+        self.alias = Some(alias);
         self.match_index = 0;
     }
 
-    /// The alias named by the first word, and the text after it.
-    fn alias(&self) -> Option<(&Alias, &str)> {
-        let word = self.first_word();
-        let alias = (self.config.aliases.iter()).find(|alias| alias.name == word)?;
-        Some((alias, &self.steps[0].text.trim_start()[word.len()..]))
+    /// Turns the picked alias back into text if the caret is right after it. Returns whether it
+    /// did.
+    pub fn unpick_alias(&mut self) -> bool {
+        let prompt = &self.steps[0];
+        let is_after_alias = self.field == Field::Step(0)
+            && prompt.caret == prompt.text.len()
+            && prompt.anchor.is_none_or(|anchor| anchor == prompt.caret);
+        let Some(alias) = self.alias.take_if(|_| is_after_alias) else {
+            return false;
+        };
+        let text = format!("{} {}", alias.name, prompt.text);
+        self.steps[0] = TextInput {
+            caret: text.len() - alias.name.len(),
+            text,
+            anchor: None,
+        };
+        true
     }
 
     /// What the alias queues, or `None` when the text is a plain agent prompt.
     pub fn expansion(&self) -> Option<Expansion> {
-        let (alias, rest) = self.alias()?;
+        let alias = self.alias.as_ref()?;
+        let text = &self.steps[0].text;
         // A quote still being typed counts as closed.
         let words = ["", "\"", "'"]
             .iter()
             .find_map(|quote| {
-                alias::split_words(&format!("{rest}{quote}"), alias::SHELL_QUOTE_ESCAPES)
+                alias::split_words(&format!("{text}{quote}"), alias::SHELL_QUOTE_ESCAPES)
             })
             .unwrap_or_default();
         let (arguments, _) = alias::split_agent_arguments(&words);
@@ -348,15 +365,16 @@ impl NewTask {
             });
         }
         let folder = folder.to_string();
-        let Some((alias, rest)) = self.alias() else {
+        let text = &self.steps[0].text;
+        let Some(alias) = &self.alias else {
             return Ok(RunRequest {
                 folder,
-                prompt: Some(self.steps[0].text.clone()),
+                prompt: Some(text.clone()),
                 arguments: options,
             });
         };
         let words =
-            alias::split_words(rest, alias::SHELL_QUOTE_ESCAPES).ok_or(UNCLOSED_QUOTE_TEXT)?;
+            alias::split_words(text, alias::SHELL_QUOTE_ESCAPES).ok_or(UNCLOSED_QUOTE_TEXT)?;
         let (alias_arguments, agent_arguments) = alias::split_agent_arguments(&words);
         // golem would take an option for a missing argument; without options it reports it.
         if alias_arguments.len() < alias.required_argument_count() {
@@ -400,6 +418,11 @@ mod tests {
         new_task
     }
 
+    fn pick_alias(new_task: &mut NewTask, name: &str) {
+        let alias = (new_task.config.aliases.iter()).find(|alias| alias.name == name);
+        new_task.pick_alias(alias.unwrap().clone());
+    }
+
     fn match_names(new_task: &NewTask) -> Vec<&str> {
         (new_task.matches().into_iter())
             .map(|alias| alias.name.as_str())
@@ -408,7 +431,7 @@ mod tests {
 
     #[test]
     fn plain_text_is_queued_unchanged_with_its_steps() {
-        let text = " Fix \"it\"\n- don't {1}";
+        let text = " impl \"it\"\n- don't {1}";
         let request = new_task(&[text, "impl 1", " "]).run_request("/work");
         assert_eq!(
             request,
@@ -448,12 +471,15 @@ mod tests {
         ];
         for (text, timing, arguments) in cases {
             let mut new_task = new_task(&[text, "check"]);
+            pick_alias(&mut new_task, arguments[0]);
             new_task.timing = timing;
             let request = new_task.run_request("/work").unwrap();
             assert_eq!(request.prompt, None, "{text}");
             assert_eq!(request.arguments, arguments, "{text}");
         }
-        assert!(new_task(&["impl don't"]).run_request("/work").is_err());
+        let mut unclosed = new_task(&["impl don't"]);
+        pick_alias(&mut unclosed, "impl");
+        assert!(unclosed.run_request("/work").is_err());
     }
 
     #[test]
@@ -466,10 +492,13 @@ mod tests {
         let mut new_task = new_task(&["im 12"]);
         new_task.steps[0].caret = " 12".len();
         assert_eq!(match_names(&new_task), ["impl", "impl-now"]);
-        new_task.complete("impl");
-        assert_eq!(new_task.steps[0].text, "impl 12");
+        pick_alias(&mut new_task, "impl");
+        assert_eq!(new_task.steps[0].text, "12");
         assert!(new_task.matches().is_empty());
         assert_eq!(new_task.expansion().unwrap().prompt, "/impl 12");
+        assert!(new_task.unpick_alias());
+        assert_eq!(new_task.steps[0].text, "impl 12");
+        assert!(new_task.expansion().is_none());
     }
 
     #[test]

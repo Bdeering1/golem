@@ -5,7 +5,7 @@ use std::cell::Cell;
 use gpui::{Bounds, PathPromptOptions, TextLayout, canvas, fill, size};
 
 use super::*;
-use crate::alias::{self, AliasTiming};
+use crate::alias::{self, Alias, AliasTiming};
 use crate::new_task::{Field, NewTask, TIMINGS, Timing, folder_text, task_folders};
 
 pub(super) const NEW_TASK_PANEL_HEIGHT: f64 = 460.0;
@@ -270,7 +270,7 @@ impl BoardView {
         let Some(folder) = sheet.task.folder.clone() else {
             return;
         };
-        if sheet.task.steps[0].is_blank() {
+        if sheet.task.alias.is_none() && sheet.task.steps[0].is_blank() {
             sheet.task.field = Field::Step(0);
             return;
         }
@@ -345,9 +345,9 @@ impl BoardView {
         cx.notify();
     }
 
-    fn complete_alias(&mut self, name: &str) {
+    fn pick_alias(&mut self, alias: Alias) {
         if let Some(sheet) = self.new_task.as_mut() {
-            sheet.task.complete(name);
+            sheet.task.pick_alias(alias);
         }
         self.reveal_new_task_focus();
     }
@@ -452,8 +452,7 @@ impl BoardView {
             return;
         }
         let matches = sheet.task.matches();
-        let highlighted = matches.get(sheet.task.match_index);
-        let highlighted = highlighted.map(|alias| alias.name.clone());
+        let highlighted = matches.get(sheet.task.match_index).copied().cloned();
         match (key, sheet.task.field) {
             (KEY_ENTER, Field::Step(_)) if event.keystroke.modifiers.shift => {
                 self.edit_active_input(KEY_INSERT, "\n");
@@ -463,7 +462,7 @@ impl BoardView {
             (KEY_DOWN, _) => self.move_in_new_task(1),
             (KEY_UP, _) => self.move_in_new_task(-1),
             ("tab", _) => match highlighted {
-                Some(name) if !event.keystroke.modifiers.shift => self.complete_alias(&name),
+                Some(alias) if !event.keystroke.modifiers.shift => self.pick_alias(alias),
                 _ => {
                     let delta = if event.keystroke.modifiers.shift {
                         -1
@@ -475,6 +474,7 @@ impl BoardView {
                 }
             },
             // A held backspace that empties the step stops there.
+            (KEY_BACKSPACE, Field::Step(_)) if !event.is_held && sheet.task.unpick_alias() => {}
             (KEY_BACKSPACE, Field::Step(_)) if !event.is_held && sheet.task.remove_empty_step() => {
                 self.reveal_new_task_field();
             }
@@ -529,6 +529,7 @@ impl BoardView {
         let is_empty = input.text.is_empty();
         let shown_text = match (is_empty, index) {
             (false, _) => input.text.clone(),
+            (true, 0) if sheet.task.alias.is_some() => "Arguments".to_string(),
             (true, 0) => "Prompt or alias".to_string(),
             (true, _) => "Next prompt".to_string(),
         };
@@ -629,11 +630,11 @@ impl BoardView {
         }
         let rows = matches.iter().enumerate().map(|(index, alias)| {
             let is_current = index == sheet.task.match_index;
-            let name = alias.name.clone();
+            let picked = (*alias).clone();
             let prompt = alias.expand(&[], None).prompt;
             choice_row(("alias-match", index), is_current, theme)
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.complete_alias(&name);
+                    this.pick_alias(picked.clone());
                     cx.notify();
                 }))
                 .child(
@@ -867,6 +868,18 @@ impl BoardView {
         } else {
             ENTER_SYMBOL
         };
+        let alias = sheet.task.alias.as_ref().map(|alias| {
+            div()
+                .flex_none()
+                .max_w(px(ALIAS_NAME_MAX_WIDTH))
+                .truncate()
+                .px(px(6.))
+                .rounded(px(5.))
+                .bg(theme.accent_soft)
+                .text_size(px(TEXT_SIZE))
+                .font_weight(FontWeight::MEDIUM)
+                .child(alias.name.clone())
+        });
         let body = div()
             .id("new-task-body")
             .flex_1()
@@ -880,6 +893,7 @@ impl BoardView {
                     .gap(px(8.))
                     .px(px(SIDE_PADDING))
                     .py(px(11.))
+                    .children(alias)
                     .child(prompt)
                     .child(kbd("esc", theme)),
             )

@@ -64,6 +64,7 @@ pub struct GolemConfig {
     pub is_t3_default: bool,
 }
 
+#[derive(Clone)]
 pub struct Alias {
     pub name: String,
     template: Vec<String>,
