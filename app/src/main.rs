@@ -1,12 +1,15 @@
+mod alias;
 mod app;
 mod board;
 mod golem_cli;
 mod ledger;
 mod login_item;
 mod macos;
+mod new_task;
 mod theme;
 mod zoom;
 
+use app::PanelRequest;
 use global_hotkey::hotkey::{Code, HotKey, Modifiers};
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 use gpui::{
@@ -21,8 +24,8 @@ fn main() {
         .run(|cx: &mut App| {
             cx.set_activation_policy(ActivationPolicy::Accessory);
             login_item::enable_once();
-            let (toggle_sender, toggle_receiver) = futures::channel::mpsc::unbounded::<()>();
-            let tray_sender = toggle_sender.clone();
+            let (request_sender, request_receiver) = futures::channel::mpsc::unbounded();
+            let tray_sender = request_sender.clone();
             TrayIconEvent::set_event_handler(Some(move |event: TrayIconEvent| {
                 if let TrayIconEvent::Click {
                     button: MouseButton::Left,
@@ -30,22 +33,28 @@ fn main() {
                     ..
                 } = event
                 {
-                    let _ = tray_sender.unbounded_send(());
+                    let _ = tray_sender.unbounded_send(PanelRequest::Toggle);
                 }
             }));
+            let hotkey = |code| HotKey::new(Some(Modifiers::CONTROL | Modifiers::ALT), code);
+            let (toggle_hotkey, new_task_hotkey) = (hotkey(Code::KeyO), hotkey(Code::KeyN));
             GlobalHotKeyEvent::set_event_handler(Some(move |event: GlobalHotKeyEvent| {
                 if event.state == HotKeyState::Pressed {
-                    let _ = toggle_sender.unbounded_send(());
+                    let request = if event.id == new_task_hotkey.id() {
+                        PanelRequest::NewTask
+                    } else {
+                        PanelRequest::Toggle
+                    };
+                    let _ = request_sender.unbounded_send(request);
                 }
             }));
-            let hotkey_manager = GlobalHotKeyManager::new().ok().filter(|manager| {
-                manager
-                    .register(HotKey::new(
-                        Some(Modifiers::CONTROL | Modifiers::ALT),
-                        Code::KeyO,
-                    ))
-                    .is_ok()
-            });
+            // Another app may hold one of the hotkeys; the other still works.
+            let hotkey_manager = GlobalHotKeyManager::new().ok();
+            for hotkey in [toggle_hotkey, new_task_hotkey] {
+                if let Some(manager) = &hotkey_manager {
+                    let _ = manager.register(hotkey);
+                }
+            }
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::new(
                     point(px(0.), px(0.)),
@@ -62,7 +71,7 @@ fn main() {
                 ..Default::default()
             };
             cx.open_window(options, |window, cx| {
-                cx.new(|cx| app::BoardView::new(window, cx, toggle_receiver, hotkey_manager))
+                cx.new(|cx| app::BoardView::new(window, cx, request_receiver, hotkey_manager))
             })
             .expect("board window can be created");
         });

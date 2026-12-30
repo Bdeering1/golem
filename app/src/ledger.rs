@@ -93,6 +93,7 @@ pub struct Task {
     pub gate: Option<String>,
     pub gate_stop_reason: Option<String>,
     pub setup: Option<String>,
+    pub setup_complete: bool,
     pub setup_failure_reason: Option<String>,
     pub setup_directory: Option<String>,
     pub setup_busy_retry_count: Option<u64>,

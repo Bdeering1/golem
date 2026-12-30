@@ -1,0 +1,885 @@
+//! The new task prompt: a sheet over the board that queues a task from the keyboard.
+
+use std::cell::Cell;
+use std::path::Path;
+
+use gpui::{Bounds, PathPromptOptions, TextLayout, canvas, fill, size};
+
+use super::*;
+use crate::alias::{self, AliasTiming};
+use crate::new_task::{Field, NewTask, TIMINGS, Timing, task_folders, wrapped_index};
+
+pub(super) const NEW_TASK_PANEL_HEIGHT: f64 = 460.0;
+const TEXT_SIZE: f32 = 14.0;
+const STEP_MAX_HEIGHT: f32 = 168.0;
+const PREVIEW_LINE_LIMIT: usize = 6;
+const CHOICE_ROW_HEIGHT: f32 = 26.0;
+/// Choice rows start this far left of their column, so their text lines up with the steps.
+const CHOICE_PADDING: f32 = 8.0;
+const CHOICE_LIST_MAX_HEIGHT: f32 = CHOICE_ROW_HEIGHT * 5.5;
+const LABEL_WIDTH: f32 = 52.0;
+const SIDE_PADDING: f32 = 12.0;
+const ALIAS_NAME_MAX_WIDTH: f32 = 140.0;
+const STEP_LABEL: &str = "Then";
+const CARET_WIDTH: f32 = 1.5;
+
+pub(super) struct NewTaskSheet {
+    pub(super) task: NewTask,
+    body_scroll: ScrollHandle,
+    step_scroll: ScrollHandle,
+    /// The alias matches or the folder list; only one shows at a time.
+    choice_scroll: ScrollHandle,
+    /// The edited step's text as last drawn, for moving the caret between lines.
+    step_layout: Option<TextLayout>,
+    /// Whether the edited step has scrolled to its caret since the last key.
+    is_caret_revealed: Rc<Cell<bool>>,
+}
+
+fn timing_label(timing: Timing) -> &'static str {
+    match timing {
+        Timing::Now => "Now",
+        Timing::Reset => "Next reset",
+        Timing::At => "At",
+    }
+}
+
+fn alias_timing_label(timing: &AliasTiming) -> String {
+    match timing {
+        AliasTiming::Now => timing_label(Timing::Now).to_string(),
+        AliasTiming::Reset => timing_label(Timing::Reset).to_string(),
+        AliasTiming::At(time) => format!("At {time}"),
+        AliasTiming::After(task_id) => format!("After {task_id}"),
+    }
+}
+
+/// Scrolls just enough to show the caret.
+fn reveal_caret(scroll: &ScrollHandle, caret_top: Pixels, caret_height: Pixels) {
+    let viewport = scroll.bounds();
+    let hidden_above = (viewport.top() - caret_top).max(px(0.));
+    let hidden_below = (caret_top + caret_height - viewport.bottom()).max(px(0.));
+    let offset = scroll.offset();
+    scroll.set_offset(point(offset.x, offset.y + hidden_above - hidden_below));
+}
+
+fn labelled_row(label: &'static str, theme: &Theme) -> Div {
+    div()
+        .flex()
+        .items_start()
+        .px(px(SIDE_PADDING))
+        .py(px(5.))
+        .child(
+            div()
+                .w(px(LABEL_WIDTH))
+                .flex_none()
+                .pt(px(2.))
+                .text_size(px(12.))
+                .text_color(theme.text_3)
+                .child(label),
+        )
+}
+
+fn choice_row(id: impl Into<ElementId>, is_current: bool, theme: &Theme) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .h(px(CHOICE_ROW_HEIGHT))
+        .px(px(CHOICE_PADDING))
+        .rounded(px(6.))
+        .when(is_current, |this| {
+            this.bg(theme.accent_fill).text_color(theme.on_accent)
+        })
+        .when(!is_current, |this| {
+            this.hover(|style| style.bg(theme.hover))
+        })
+}
+
+fn dim_text(text: String, is_current: bool, theme: &Theme) -> Div {
+    div()
+        .flex_1()
+        .min_w_0()
+        .truncate()
+        .text_size(px(12.))
+        .when(!is_current, |this| this.text_color(theme.text_3))
+        .child(text)
+}
+
+/// A folder's name and the folder it's in.
+fn folder_text(folder: &str) -> (String, String) {
+    let path = Path::new(folder);
+    let name = path.file_name().unwrap_or(path.as_os_str());
+    let parent = path.parent().map(|parent| parent.display().to_string());
+    (
+        name.to_string_lossy().into_owned(),
+        board::display_directory(&parent.unwrap_or_default()),
+    )
+}
+
+impl BoardView {
+    // ---- opening and closing ----------------------------------------------------------------
+
+    /// Shows the new task prompt over the board, keeping one that's already being written.
+    pub(super) fn open_new_task(&mut self, cx: &mut Context<Self>) {
+        self.palette = None;
+        self.pending = None;
+        self.error_detail = None;
+        self.is_showing_help = false;
+        self.input = Input::None;
+        if self.new_task.is_none() {
+            self.new_task_count += 1;
+            let mut folders = task_folders(&self.snapshot.tasks);
+            let config = alias::load_config();
+            if config.is_t3_default {
+                folders.extend(self.t3_folders.iter().cloned());
+            }
+            let selected = self.selected_row().map(|row| row.task_id.as_str());
+            let selected_folder = selected.map(|task_id| self.snapshot.tasks[task_id].cwd.as_str());
+            self.new_task = Some(NewTaskSheet {
+                task: NewTask::new(self.new_task_count, config, folders, selected_folder),
+                body_scroll: ScrollHandle::new(),
+                step_scroll: ScrollHandle::new(),
+                choice_scroll: ScrollHandle::new(),
+                step_layout: None,
+                is_caret_revealed: Rc::default(),
+            });
+            self.refresh_new_task_sources(cx);
+        }
+        self.place(false, cx);
+        cx.notify();
+    }
+
+    /// Rereads golem's config, and asks T3 Code for its projects when golem runs tasks there.
+    pub(super) fn refresh_new_task_sources(&mut self, cx: &mut Context<Self>) {
+        let Some(sheet) = self.new_task.as_mut() else {
+            return;
+        };
+        sheet.task.config = alias::load_config();
+        let Some(golem) = self
+            .golem
+            .clone()
+            .filter(|_| sheet.task.config.is_t3_default)
+        else {
+            return;
+        };
+        let job = cx
+            .background_executor()
+            .spawn(async move { golem.t3_project_folders() });
+        cx.spawn(async move |this, cx| {
+            let Some(folders) = job.await else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| {
+                if let Some(sheet) = this.new_task.as_mut() {
+                    sheet.task.add_folders(folders.clone());
+                }
+                this.t3_folders = folders;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn close_new_task(&mut self, cx: &mut Context<Self>) {
+        self.new_task = None;
+        self.place(false, cx);
+        cx.notify();
+    }
+
+    // ---- actions ----------------------------------------------------------------------------
+
+    /// Opens the macOS folder dialog. The board hides meanwhile, since it floats above dialogs.
+    fn choose_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(sheet) = self.new_task.as_mut() else {
+            return;
+        };
+        if sheet.task.is_choosing_folder {
+            return;
+        }
+        sheet.task.is_choosing_folder = true;
+        let task_number = sheet.task.id;
+        let picked_paths = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: None,
+        });
+        self.hide(cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let paths = picked_paths.await.ok().and_then(Result::ok).flatten();
+            let folder = paths.and_then(|paths| paths.into_iter().next());
+            let _ = this.update_in(cx, |this, window, cx| {
+                let Some(sheet) = this.new_task.as_mut() else {
+                    return;
+                };
+                if sheet.task.id != task_number {
+                    return;
+                }
+                sheet.task.is_choosing_folder = false;
+                if let Some(folder) = folder {
+                    sheet
+                        .task
+                        .pick_folder(folder.to_string_lossy().into_owned());
+                }
+                if !this.is_visible() {
+                    this.show(window, cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn queue_new_task(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(sheet) = self.new_task.as_mut() else {
+            return;
+        };
+        if sheet.task.is_queuing {
+            return;
+        }
+        let Some(folder) = sheet.task.folder.clone() else {
+            self.choose_folder(window, cx);
+            return;
+        };
+        if sheet.task.steps[0].text.trim().is_empty() {
+            sheet.task.field = Field::Step(0);
+            return;
+        }
+        let request = match (&self.golem, sheet.task.run_request(&folder)) {
+            (Some(golem), Ok(request)) => Ok((golem.clone(), request)),
+            (None, _) => Err(GOLEM_MISSING_TEXT.to_string()),
+            (_, Err(error)) => Err(error),
+        };
+        let (golem, request) = match request {
+            Ok(request) => request,
+            Err(error) => {
+                self.show_message(error, true, None, None, cx);
+                return;
+            }
+        };
+        sheet.task.is_queuing = true;
+        let task_number = sheet.task.id;
+        self.toast = None;
+        let job = cx
+            .background_executor()
+            .spawn(async move { golem.queue(&request) });
+        cx.spawn(async move |this, cx| {
+            let result = job.await;
+            let _ = this.update(cx, |this, cx| {
+                let sheet = this.new_task.as_mut();
+                let sheet = sheet.filter(|sheet| sheet.task.id == task_number);
+                match result {
+                    Ok(task_id) => {
+                        if sheet.is_some() {
+                            this.close_new_task(cx);
+                        }
+                        this.reload(cx);
+                        this.select_queued_task(&task_id, cx);
+                    }
+                    Err(message) => {
+                        if let Some(sheet) = sheet {
+                            sheet.task.is_queuing = false;
+                        }
+                        this.show_message(message, true, None, None, cx);
+                    }
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn select_queued_task(&mut self, task_id: &str, cx: &mut Context<Self>) {
+        let rows = &self.snapshot.rows;
+        let row = rows
+            .iter()
+            .find(|row| row.chain_ids.iter().any(|chain_id| chain_id == task_id));
+        let Some(row) = row.cloned() else {
+            return;
+        };
+        let deadline = Instant::now() + CHANGE_HIGHLIGHT_DURATION;
+        self.just_queued = Some((row.root_id.clone(), deadline));
+        self.select_row(&row, cx);
+    }
+
+    pub(super) fn add_new_task_step(&mut self, cx: &mut Context<Self>) {
+        let Some(sheet) = self.new_task.as_mut() else {
+            return;
+        };
+        if sheet.task.is_queuing {
+            return;
+        }
+        sheet.task.add_step();
+        self.reveal_new_task_field();
+        cx.notify();
+    }
+
+    fn complete_alias(&mut self, name: &str) {
+        if let Some(sheet) = self.new_task.as_mut() {
+            sheet.task.complete(name);
+            sheet.is_caret_revealed.set(false);
+        }
+    }
+
+    fn focus_new_task_field(&mut self, field: Field) {
+        if let Some(sheet) = self.new_task.as_mut() {
+            sheet.task.field = field;
+        }
+        self.reveal_new_task_field();
+    }
+
+    /// Scrolls the sheet to the focused field. Its blocks are the prompt, the alias's preview,
+    /// the added steps, the folder and the timing.
+    fn reveal_new_task_field(&mut self) {
+        let Some(sheet) = self.new_task.as_mut() else {
+            return;
+        };
+        let step_count = sheet.task.steps.len();
+        let block_index = match sheet.task.field {
+            Field::Step(0) => 0,
+            Field::Step(index) => index + 1,
+            Field::Folder => step_count + 1,
+            Field::Timing => step_count + 2,
+        };
+        sheet.body_scroll.scroll_to_item(block_index);
+        sheet
+            .choice_scroll
+            .scroll_to_item(sheet.task.folder_index());
+        sheet.is_caret_revealed.set(false);
+    }
+
+    // ---- keyboard ---------------------------------------------------------------------------
+
+    /// After an edit: highlights the first alias match and scrolls to the caret.
+    pub(super) fn after_new_task_edit(&mut self) {
+        if let Some(sheet) = self.new_task.as_mut() {
+            sheet.task.match_index = 0;
+            sheet.choice_scroll.scroll_to_item(0);
+        }
+    }
+
+    /// Moves the alias or folder highlight, the timing, or the caret by a line.
+    pub(super) fn move_in_new_task(&mut self, delta: isize) {
+        let Some(sheet) = self.new_task.as_mut() else {
+            return;
+        };
+        if sheet.task.is_queuing {
+            return;
+        }
+        let match_count = sheet.task.matches().len();
+        match sheet.task.field {
+            Field::Step(_) if match_count > 0 => {
+                let index = wrapped_index(sheet.task.match_index, delta, match_count);
+                sheet.task.match_index = index;
+                sheet.choice_scroll.scroll_to_item(index);
+            }
+            Field::Step(_) => sheet.move_caret_by_line(delta),
+            Field::Folder => {
+                sheet.task.move_folder(delta);
+                sheet
+                    .choice_scroll
+                    .scroll_to_item(sheet.task.folder_index());
+            }
+            Field::Timing => sheet.task.move_timing(delta),
+        }
+    }
+
+    pub(super) fn handle_new_task_key(
+        &mut self,
+        event: &KeyDownEvent,
+        typed: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let key = event.keystroke.key.as_str();
+        let Some(sheet) = self.new_task.as_mut() else {
+            return;
+        };
+        if key == KEY_ESCAPE {
+            // The error it shows is most likely golem rejecting this task.
+            self.toast.take_if(|toast| toast.is_error);
+            self.close_new_task(cx);
+            return;
+        }
+        if sheet.task.is_queuing {
+            return;
+        }
+        sheet.is_caret_revealed.set(false);
+        let matches = sheet.task.matches();
+        let highlighted = matches.get(sheet.task.match_index);
+        let highlighted = highlighted.map(|alias| alias.name.clone());
+        match (key, sheet.task.field) {
+            (KEY_ENTER, _) => self.queue_new_task(window, cx),
+            (KEY_DOWN, _) => self.move_in_new_task(1),
+            (KEY_UP, _) => self.move_in_new_task(-1),
+            ("tab", _) => match highlighted {
+                Some(name) if !event.keystroke.modifiers.shift => self.complete_alias(&name),
+                _ => {
+                    let delta = if event.keystroke.modifiers.shift {
+                        -1
+                    } else {
+                        1
+                    };
+                    sheet.task.move_field(delta);
+                    self.reveal_new_task_field();
+                }
+            },
+            // A held backspace that empties the step stops there.
+            (KEY_BACKSPACE, Field::Step(_)) if !event.is_held && sheet.task.remove_empty_step() => {
+                self.reveal_new_task_field();
+            }
+            ("left" | "right", Field::Timing)
+                if sheet.task.timing != Timing::At || sheet.task.time.text.is_empty() =>
+            {
+                sheet.task.move_timing(if key == "left" { -1 } else { 1 });
+            }
+            (_, field) => {
+                if field == Field::Timing && is_printable(typed) {
+                    sheet.task.timing = Timing::At;
+                }
+                self.edit_active_input(key, typed);
+            }
+        }
+    }
+
+    /// Pastes into the focused field, keeping a step's line breaks.
+    pub(super) fn paste_into_new_task(&mut self, text: &str) {
+        let Some(sheet) = self.new_task.as_mut() else {
+            return;
+        };
+        let text = match sheet.task.field {
+            Field::Step(_) => text.replace("\r\n", "\n"),
+            Field::Folder => return,
+            Field::Timing => {
+                sheet.task.timing = Timing::At;
+                text.split_whitespace().collect::<Vec<_>>().join(" ")
+            }
+        };
+        sheet.is_caret_revealed.set(false);
+        self.edit_active_input(KEY_PASTE, &text);
+    }
+
+    // ---- rendering --------------------------------------------------------------------------
+
+    fn render_step_input(
+        &mut self,
+        index: usize,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some(sheet) = self.new_task.as_mut() else {
+            return div().into_any_element();
+        };
+        let input = &sheet.task.steps[index];
+        let is_focused = sheet.task.field == Field::Step(index);
+        let is_empty = input.text.is_empty();
+        let shown_text = match (is_empty, index) {
+            (false, _) => input.text.clone(),
+            (true, 0) => "Prompt or alias".to_string(),
+            (true, _) => "Next prompt".to_string(),
+        };
+        let caret_index = input.text.len() - input.caret.min(input.text.len());
+        let selection = selection_range(&input.text, input.caret, input.anchor);
+        let is_caret_shown = is_focused && selection.is_none();
+        let selection_style = HighlightStyle {
+            background_color: Some(theme.accent_soft),
+            ..Default::default()
+        };
+        let text = StyledText::new(shown_text).with_highlights(
+            selection
+                .filter(|_| is_focused)
+                .map(|range| (range, selection_style)),
+        );
+        let layout = text.layout().clone();
+        if is_focused {
+            sheet.step_layout = Some(layout.clone());
+        }
+        let caret_color = theme.accent;
+        let (caret_layout, scroll) = (layout.clone(), sheet.step_scroll.clone());
+        let is_revealed = sheet.is_caret_revealed.clone();
+        let caret = canvas(
+            move |_, window, _| {
+                let position = caret_layout.position_for_index(caret_index)?;
+                let height = caret_layout.line_height();
+                if !is_revealed.replace(true) {
+                    let previous_offset = scroll.offset();
+                    reveal_caret(&scroll, position.y, height);
+                    if scroll.offset() != previous_offset {
+                        window.on_next_frame(|window, _| window.refresh());
+                    }
+                }
+                Some(Bounds::new(position, size(px(CARET_WIDTH), height)))
+            },
+            move |_, caret_bounds, window, _| {
+                if let Some(caret_bounds) = caret_bounds.filter(|_| is_caret_shown) {
+                    window.paint_quad(fill(caret_bounds, caret_color));
+                }
+            },
+        );
+        let drag_layout = layout.clone();
+        div()
+            .id(("new-task-step", index))
+            .flex_1()
+            .min_w_0()
+            .max_h(px(STEP_MAX_HEIGHT))
+            .overflow_y_scroll()
+            .when(is_focused, |this| this.track_scroll(&sheet.step_scroll))
+            .text_size(px(TEXT_SIZE))
+            .when(is_empty, |this| this.text_color(theme.text_3))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                    this.focus_new_task_field(Field::Step(index));
+                    this.place_step_caret(&layout, event.position, event.modifiers.shift);
+                    cx.notify();
+                }),
+            )
+            .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _, cx| {
+                let is_dragging = event.pressed_button == Some(MouseButton::Left);
+                let field = this.new_task.as_ref().map(|sheet| sheet.task.field);
+                if is_dragging && field == Some(Field::Step(index)) {
+                    this.place_step_caret(&drag_layout, event.position, true);
+                    cx.notify();
+                }
+            }))
+            .child(div().relative().child(text).when(is_focused, |this| {
+                this.child(caret.absolute().top_0().left_0().size_full())
+            }))
+            .into_any_element()
+    }
+
+    /// Moves the edited step's caret to the clicked character; extending keeps the selection's
+    /// other end.
+    fn place_step_caret(
+        &mut self,
+        layout: &TextLayout,
+        position: gpui::Point<Pixels>,
+        is_extending: bool,
+    ) {
+        let Some(sheet) = self.new_task.as_mut() else {
+            return;
+        };
+        let Some(input) = sheet.task.input_mut() else {
+            return;
+        };
+        let (Ok(index) | Err(index)) = layout.index_for_position(position);
+        let caret = input.text.len() - index.min(input.text.len());
+        input.anchor = if is_extending {
+            input.anchor.or(Some(input.caret))
+        } else {
+            Some(caret)
+        };
+        input.caret = caret;
+    }
+
+    fn render_alias_matches(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let sheet = self.new_task.as_ref()?;
+        let matches = sheet.task.matches();
+        if matches.is_empty() {
+            return None;
+        }
+        let rows = matches.iter().enumerate().map(|(index, alias)| {
+            let is_current = index == sheet.task.match_index;
+            let name = alias.name.clone();
+            let prompt = alias.expand(&[], None).prompt;
+            choice_row(("alias-match", index), is_current, theme)
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.complete_alias(&name);
+                    cx.notify();
+                }))
+                .child(
+                    div()
+                        .flex_none()
+                        .max_w(px(ALIAS_NAME_MAX_WIDTH))
+                        .truncate()
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(alias.name.clone()),
+                )
+                .child(dim_text(
+                    board::first_line(&prompt).to_string(),
+                    is_current,
+                    theme,
+                ))
+                .when(is_current, |this| {
+                    this.child(
+                        kbd("\u{21e5}", theme)
+                            .bg(gpui::rgba(FILLED_KEYCAP_BACKGROUND))
+                            .text_color(theme.on_accent),
+                    )
+                })
+        });
+        Some(
+            div()
+                .id("alias-matches")
+                .max_h(px(CHOICE_LIST_MAX_HEIGHT))
+                .overflow_y_scroll()
+                .track_scroll(&sheet.choice_scroll)
+                .mx(px(4.))
+                .pb(px(5.))
+                .children(rows)
+                .into_any_element(),
+        )
+    }
+
+    /// The agent prompt and steps an alias queues, before the steps added to it.
+    fn render_alias_preview(&self, theme: &Theme) -> Option<Div> {
+        let expansion = self.new_task.as_ref()?.task.expansion()?;
+        let text = |text: String| {
+            div()
+                .flex_1()
+                .min_w_0()
+                .line_clamp(PREVIEW_LINE_LIMIT)
+                .text_color(theme.text_2)
+                .child(text)
+        };
+        let prompt = (!expansion.prompt.is_empty())
+            .then(|| labelled_row("Runs", theme).child(text(expansion.prompt)));
+        let steps = (expansion.then.into_iter())
+            .map(|step| labelled_row(STEP_LABEL, theme).child(text(step)));
+        Some(div().children(prompt).children(steps))
+    }
+
+    fn render_folder(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<Div> {
+        let sheet = self.new_task.as_ref()?;
+        let folder_index = sheet.task.folder_index();
+        let choose_label = if sheet.task.folders.is_empty() {
+            "Choose folder\u{2026}"
+        } else {
+            "Other folder\u{2026}"
+        };
+        let folder_row = |index: usize, is_current: bool| {
+            let row = choice_row(("folder", index), is_current, theme);
+            let Some(folder) = sheet.task.folders.get(index) else {
+                return row.child(choose_label);
+            };
+            let (name, parent) = folder_text(folder);
+            row.child(div().flex_none().child(name))
+                .child(dim_text(parent, is_current, theme))
+        };
+        let row = labelled_row("Folder", theme);
+        if sheet.task.field != Field::Folder {
+            let shown = folder_row(folder_index, false).on_click(cx.listener(
+                |this, _: &ClickEvent, _, cx| {
+                    this.focus_new_task_field(Field::Folder);
+                    cx.notify();
+                },
+            ));
+            return Some(
+                row.items_center()
+                    .child(shown.flex_1().min_w_0().ml(px(-CHOICE_PADDING))),
+            );
+        }
+        let rows = (0..=sheet.task.folders.len()).map(|index| {
+            folder_row(index, index == folder_index).on_click(cx.listener(
+                move |this, _: &ClickEvent, window, cx| {
+                    let Some(sheet) = this.new_task.as_mut() else {
+                        return;
+                    };
+                    sheet.task.folder = sheet.task.folders.get(index).cloned();
+                    if sheet.task.folder.is_none() {
+                        this.choose_folder(window, cx);
+                    }
+                    cx.notify();
+                },
+            ))
+        });
+        Some(
+            row.child(
+                div()
+                    .id("folders")
+                    .ml(px(-CHOICE_PADDING))
+                    .flex_1()
+                    .min_w_0()
+                    .max_h(px(CHOICE_LIST_MAX_HEIGHT))
+                    .overflow_y_scroll()
+                    .track_scroll(&sheet.choice_scroll)
+                    .children(rows),
+            ),
+        )
+    }
+
+    fn render_timing(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<Div> {
+        let sheet = self.new_task.as_ref()?;
+        let row = labelled_row("Start", theme).items_center();
+        if let Some(timing) = sheet.task.locked_timing() {
+            let label = alias_timing_label(&timing);
+            return Some(
+                row.child(
+                    div()
+                        .h(px(CHOICE_ROW_HEIGHT))
+                        .flex()
+                        .items_center()
+                        .text_color(theme.text_3)
+                        .child(label),
+                ),
+            );
+        }
+        let is_focused = sheet.task.field == Field::Timing;
+        let choices = TIMINGS.into_iter().enumerate().map(|(index, timing)| {
+            let is_picked = sheet.task.timing == timing;
+            let is_time_shown = timing == Timing::At && is_picked;
+            let is_editing = is_time_shown && is_focused;
+            let typed_time = &sheet.task.time.text;
+            let time = div()
+                .min_w_0()
+                .flex()
+                .when(is_editing, |this| {
+                    this.child(self.editing_text("new-task-time", 13., theme, cx))
+                })
+                .when(!is_editing, |this| this.child(typed_time.clone()))
+                .when(typed_time.is_empty(), |this| {
+                    this.child(div().text_color(theme.text_3).child("9pm"))
+                });
+            choice_row(
+                ("timing", index),
+                is_picked && is_focused && !is_editing,
+                theme,
+            )
+            .when(is_picked && !is_focused, |this| this.bg(theme.fill))
+            // Lighter than the other choices' highlight, so the caret shows on it.
+            .when(is_editing, |this| this.bg(theme.accent_soft))
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                if let Some(sheet) = this.new_task.as_mut() {
+                    sheet.task.timing = timing;
+                }
+                this.focus_new_task_field(Field::Timing);
+                cx.notify();
+            }))
+            .child(timing_label(timing))
+            .when(is_time_shown, |this| this.min_w_0().child(time))
+        });
+        Some(
+            row.child(
+                div()
+                    .ml(px(-CHOICE_PADDING))
+                    .min_w_0()
+                    .flex()
+                    .gap(px(2.))
+                    .children(choices),
+            ),
+        )
+    }
+
+    pub(super) fn render_new_task(
+        &mut self,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let step_count = self.new_task.as_ref()?.task.steps.len();
+        let prompt = self.render_step_input(0, theme, cx);
+        let steps: Vec<Div> = (1..step_count)
+            .map(|index| {
+                labelled_row(STEP_LABEL, theme).child(self.render_step_input(index, theme, cx))
+            })
+            .collect();
+        let matches = self.render_alias_matches(theme, cx);
+        let preview = self.render_alias_preview(theme);
+        let folder = self.render_folder(theme, cx)?;
+        let timing = self.render_timing(theme, cx)?;
+        let sheet = self.new_task.as_ref()?;
+        let queue_label = match (sheet.task.is_queuing, &sheet.task.folder) {
+            (true, _) => "Queuing",
+            (false, None) => "Choose folder",
+            (false, Some(_)) => "Queue",
+        };
+        let max_height = self.panel_height() - f64::from(SHEET_TOP) * 2. - TOAST_ROW_HEIGHT;
+        let body = div()
+            .id("new-task-body")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .track_scroll(&sheet.body_scroll)
+            .child(
+                div()
+                    .flex()
+                    .items_start()
+                    .gap(px(8.))
+                    .px(px(SIDE_PADDING))
+                    .py(px(11.))
+                    .child(prompt)
+                    .child(kbd("esc", theme)),
+            )
+            .child(div().children(matches).children(preview))
+            .children(steps)
+            .child(folder.border_t_1().border_color(theme.line))
+            .child(timing);
+        let buttons = div()
+            .flex()
+            .flex_none()
+            .gap(px(8.))
+            .p(px(SIDE_PADDING))
+            .child(
+                Self::sheet_button(
+                    "add-step",
+                    "Add step".to_string(),
+                    "\u{2318}\u{23ce}",
+                    false,
+                    false,
+                    theme,
+                )
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.add_new_task_step(cx))),
+            )
+            .child(
+                Self::sheet_button(
+                    "queue",
+                    queue_label.to_string(),
+                    "\u{23ce}",
+                    true,
+                    false,
+                    theme,
+                )
+                .when(sheet.task.is_queuing, |this| this.opacity(0.55))
+                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    this.queue_new_task(window, cx);
+                    cx.notify();
+                })),
+            );
+        Some(
+            self.scrim(theme)
+                .id("new-task")
+                .occlude()
+                .pt(px(SHEET_TOP))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    let is_blank = |sheet: &NewTaskSheet| sheet.task.is_blank();
+                    if this.new_task.as_ref().is_some_and(is_blank) {
+                        this.close_new_task(cx);
+                    }
+                }))
+                .child(
+                    div()
+                        .id("new-task-box")
+                        .w(px(self.sheet_width(SMALL_SHEET_MAX_WIDTH)))
+                        .max_h(px(max_height as f32))
+                        .flex()
+                        .flex_col()
+                        .rounded(px(12.))
+                        .overflow_hidden()
+                        .bg(theme.panel)
+                        .border_1()
+                        .border_color(theme.line)
+                        .on_click(|_, _, cx| cx.stop_propagation())
+                        .child(body)
+                        .child(buttons),
+                )
+                .into_any_element(),
+        )
+    }
+}
+
+impl NewTaskSheet {
+    fn move_caret_by_line(&mut self, delta: isize) {
+        let (Some(layout), Some(input)) = (&self.step_layout, self.task.input_mut()) else {
+            return;
+        };
+        let caret_index = input.text.len() - input.caret.min(input.text.len());
+        let Some(position) = layout.position_for_index(caret_index) else {
+            return;
+        };
+        let line_height = layout.line_height();
+        let y = position.y + line_height * (delta as f32 + 0.5);
+        let (Ok(index) | Err(index)) = layout.index_for_position(point(position.x, y));
+        input.caret = input.text.len() - index.min(input.text.len());
+        input.anchor = None;
+    }
+}
