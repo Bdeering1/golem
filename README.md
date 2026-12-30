@@ -62,7 +62,7 @@ golem pickup fix-login
 | `golem show` | Prints a task's final result |
 | `golem pickup` | Opens a task's session |
 | `golem prune` | Deletes cancelled tasks and done chains |
-| `golem account` | Adds, lists, and removes Claude accounts |
+| `golem account` | Manages Claude accounts, including their logins and config directories |
 
 Run `golem --help` for the full list of commands.
 

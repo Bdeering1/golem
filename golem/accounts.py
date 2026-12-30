@@ -29,6 +29,7 @@ FOLDER_LINK = "folder"
 LINK_SYNC_LOCK_NAME = "links.lock"
 CLAUDE_AUTH_COMMAND = ("claude", "auth")
 ACCOUNT_LABEL = "{email} ({org_name})"
+LOGIN_FAILED_MESSAGE = "golem: Claude login failed"
 T3_INSTANCE_ID_TEMPLATE = "golem-claude-{number}"
 
 
@@ -140,8 +141,8 @@ def account_environment_without_link_sync(
 ) -> dict[str, str]:
     environment = dict(environment)
     config_directory = environment.get(CONFIG_DIRECTORY_VARIABLE)
-    if config_directory is not None and is_account_config_directory(config_directory):
-        del environment[CONFIG_DIRECTORY_VARIABLE]
+    if not config_directory or is_account_config_directory(config_directory):
+        environment.pop(CONFIG_DIRECTORY_VARIABLE, None)
     if account_number is None:
         return environment
     shadow_directory = account_directory(account_number)
@@ -222,7 +223,9 @@ def known_accounts(
 ) -> list[tuple[int, Account]]:
     default = logged_in_default_account(environment)
     accounts = extra_accounts(records)
-    return accounts if default is None else [(DEFAULT_ACCOUNT_NUMBER, default), *accounts]
+    if default is None or any(is_same_account(default, account) for _, account in accounts):
+        return accounts
+    return [(DEFAULT_ACCOUNT_NUMBER, default), *accounts]
 
 
 def account_lines(accounts: Sequence[tuple[int, Account | None]]) -> list[str]:
@@ -292,17 +295,30 @@ def run_auth_logout(environment: dict[str, str]) -> int:
     return subprocess.run([*CLAUDE_AUTH_COMMAND, "logout"], env=environment, check=False).returncode
 
 
+def run_auth_login(environment: dict[str, str]) -> None:
+    try:
+        result = subprocess.run([*CLAUDE_AUTH_COMMAND, "login"], env=environment, check=False)
+    except KeyboardInterrupt:
+        raise SystemExit(LOGIN_FAILED_MESSAGE) from None
+    if result.returncode != 0:
+        raise SystemExit(LOGIN_FAILED_MESSAGE)
+
+
+def sign_in_extra_account(environment: dict[str, str]) -> Account:
+    run_auth_login(environment)
+    account = logged_in_account(environment)
+    if account is None:
+        run_auth_logout(environment)
+        raise SystemExit(LOGIN_FAILED_MESSAGE)
+    return account
+
+
 def is_same_account(first: Account, second: Account) -> bool:
     return first["email"] == second["email"] and first["org_id"] == second["org_id"]
 
 
 def sign_in_new_account(records: AccountRecords, environment: dict[str, str]) -> Account:
-    if subprocess.run([*CLAUDE_AUTH_COMMAND, "login"], env=environment, check=False).returncode:
-        raise SystemExit("golem: Claude login failed")
-    account = logged_in_account(environment)
-    if account is None:
-        run_auth_logout(environment)
-        raise SystemExit("golem: Claude login failed")
+    account = sign_in_extra_account(environment)
     if any(
         is_same_account(account, other) for _, other in known_accounts(records, os.environ.copy())
     ):
@@ -336,6 +352,31 @@ def list_accounts() -> int:
         *extra_accounts(records),
     ]
     print("\n".join(account_lines(accounts)))
+    return 0
+
+
+def print_account_directory(value: str) -> int:
+    environment = account_environment(os.environ.copy(), task_account_number(value))
+    config_directory = environment.get(CONFIG_DIRECTORY_VARIABLE)
+    if config_directory:
+        print(config_directory)
+    return 0
+
+
+def sign_in_account(value: str) -> int:
+    number = task_account_number(value)
+    environment = account_environment(os.environ.copy(), number)
+    if number is None:
+        run_auth_login(environment)
+        return 0
+    expected_account = load_account_records()["accounts"][str(number)]
+    account = sign_in_extra_account(environment)
+    if not is_same_account(account, expected_account):
+        run_auth_logout(environment)
+        raise SystemExit(
+            f"golem: Claude signed in to {ACCOUNT_LABEL.format_map(account)}, "
+            f"not {ACCOUNT_LABEL.format_map(expected_account)}"
+        )
     return 0
 
 
