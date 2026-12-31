@@ -144,7 +144,7 @@ pub struct AgentControls<'a> {
     pub effort_levels: Vec<&'a EffortLevel>,
     pub effort: AgentSetting,
     is_provider_locked: bool,
-    /// An argument the alias passes that the backend's CLI doesn't have.
+    /// An argument the alias passes that the backend's CLI lacks or reads differently.
     pub unsupported_argument: Option<&'static str>,
 }
 

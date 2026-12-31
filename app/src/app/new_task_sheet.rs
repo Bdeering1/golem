@@ -457,7 +457,10 @@ impl BoardView {
                 sheet.error = None;
                 sheet.task.move_effort(delta);
             }
-            Field::Timing => sheet.task.move_timing(delta),
+            Field::Timing => {
+                sheet.error = None;
+                sheet.task.move_timing(delta);
+            }
         }
     }
 
@@ -825,7 +828,14 @@ impl BoardView {
                     cx.notify();
                 }))
         });
-        let list = sheet.picker_list("models").children(rows);
+        let no_matches = matches.is_empty().then(|| {
+            locked_value(theme)
+                .px(px(CHOICE_PADDING))
+                .child("No matches")
+        });
+        let list = (sheet.picker_list("models"))
+            .children(rows)
+            .children(no_matches);
         let search = self.render_search_row("model-query", "Search models", theme, cx);
         Some(div().flex().flex_col().min_h_0().child(search).child(list))
     }
@@ -961,6 +971,7 @@ impl BoardView {
             .when(is_editing, |this| this.bg(theme.accent_soft))
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 if let Some(sheet) = this.new_task.as_mut() {
+                    sheet.error = None;
                     sheet.task.timing = timing;
                 }
                 this.focus_new_task_field(Field::Timing);

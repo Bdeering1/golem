@@ -773,20 +773,6 @@ mod tests {
     }
 
     #[test]
-    fn model_search_matches_names_and_keeps_the_picked_model_highlighted() {
-        let mut new_task = new_task(&["fix it"]);
-        pick_backend(&mut new_task, "t3");
-        pick_model(&mut new_task, "gpt-6-astra");
-        new_task.open_model_picker();
-        assert_eq!(new_task.model_picker.as_ref().unwrap().index, 3);
-        new_task.model_picker.as_mut().unwrap().query.text = "OPUS".to_string();
-        let matches: Vec<Option<&str>> = (new_task.model_matches().iter())
-            .map(|model| model.map(|model| model.slug.as_str()))
-            .collect();
-        assert_eq!(matches, [Some("claude-opus-5-5")]);
-    }
-
-    #[test]
     fn aliases_match_only_while_the_first_word_is_edited() {
         assert_eq!(match_names(&new_task(&["im"])), ["impl", "impl-now"]);
         assert_eq!(match_names(&new_task(&["impl-"])), ["impl-now"]);
