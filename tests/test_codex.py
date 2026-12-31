@@ -513,7 +513,7 @@ def test_codex_retry_and_reschedule_use_codex_reset_time(
     )
     monkeypatch.setattr(codex, "next_reset_time", lambda _environment: reset_time)
 
-    assert cli.main([command, support.TASK_ID]) == 0
+    assert cli.main([command, support.TASK_ID, "--at", "reset"]) == 0
 
     assert datetime.fromisoformat(support.read_task(ledger_path)["due_at"]) == reset_time
 

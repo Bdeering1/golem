@@ -651,7 +651,7 @@ fn shown_task_id(tasks: &Tasks, chain_ids: &[String]) -> String {
         .unwrap_or_default()
 }
 
-fn timestamp_seconds(timestamp: Option<&str>) -> f64 {
+pub fn timestamp_seconds(timestamp: Option<&str>) -> f64 {
     timestamp
         .and_then(parse_time)
         .map_or(0.0, |time| time.timestamp_millis() as f64 / 1000.0)

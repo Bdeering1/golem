@@ -1,24 +1,12 @@
 import json
-import re
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Never
 
 import pytest
 
 from golem import cli, ledger, progress_log, scheduling
 from golem.backends import claude, common
 from tests import support
-
-
-def test_after_pending_parent_skips_usage_lookup(installed_launch_agent, ledger_path, monkeypatch):
-    support.write_task(ledger_path, ledger.STATUS_SCHEDULED, task_id=support.PARENT_ID)
-    monkeypatch.setattr(
-        claude, "next_reset_time", lambda _environment: pytest.fail("usage lookup ran")
-    )
-
-    assert cli.main(["run", support.CHILD_PROMPT, "--after", support.PARENT_ID]) == 0
-    assert support.read_task(ledger_path, support.CHILD_ID)["status"] == ledger.STATUS_WAITING
 
 
 @pytest.mark.parametrize(
@@ -39,7 +27,7 @@ def test_retry_refuses_unretryable_task_before_usage_lookup(ledger_path, monkeyp
     )
 
     with pytest.raises(SystemExit, match=support.TASK_ID):
-        cli.main(["retry", support.TASK_ID])
+        cli.main(["retry", support.TASK_ID, "--at", "reset"])
 
 
 @pytest.mark.parametrize(
@@ -126,12 +114,12 @@ def test_run_keeps_existing_finished_chain(
     assert support.read_task(ledger_path, new_id)["prompt"] == support.PROMPT
 
 
-def test_run_after_refuses_when_parent_is_replaced_during_usage_lookup(
+def test_run_after_refuses_when_parent_is_replaced_while_scheduling(
     installed_launch_agent, ledger_path, monkeypatch
 ):
     support.write_tasks(ledger_path, {support.PARENT_ID: finished_task(support.PARENT_ID)})
 
-    def replace_parent(_environment: dict[str, str]) -> None:
+    def replace_parent(*_arguments: object, **_options: object) -> None:
         support.write_tasks(
             ledger_path,
             {
@@ -141,7 +129,7 @@ def test_run_after_refuses_when_parent_is_replaced_during_usage_lookup(
             },
         )
 
-    monkeypatch.setattr(claude, "next_reset_time", replace_parent)
+    monkeypatch.setattr(scheduling, "planned_execution_time", replace_parent)
 
     with pytest.raises(SystemExit, match=f"parent task changed: {support.PARENT_ID}"):
         cli.main(["run", support.CHILD_PROMPT, "--after", support.PARENT_ID])
@@ -149,50 +137,27 @@ def test_run_after_refuses_when_parent_is_replaced_during_usage_lookup(
     assert support.CHILD_ID not in support.read_tasks(ledger_path)
 
 
-def fail_usage_lookup(_environment: dict[str, str]) -> Never:
-    raise SystemExit(common.USAGE_ERROR)
-
-
 @pytest.mark.parametrize(
-    ("parent", "child_fields", "next_reset_time", "error"),
+    ("parent", "error"),
     [
         pytest.param(
             finished_task(support.PARENT_ID, ledger.STATUS_CANCELLED),
-            {},
-            None,
             "parent task is cancelled",
             id="cancelled-parent",
         ),
         pytest.param(
             finished_task(support.PARENT_ID, closed_at="2030-03-10T12:00:00+00:00"),
-            {},
-            None,
             "parent chain is closed",
             id="closed-parent",
-        ),
-        pytest.param(
-            finished_task(support.PARENT_ID),
-            {},
-            fail_usage_lookup,
-            re.escape(common.USAGE_ERROR),
-            id="usage-lookup-fails",
         ),
     ],
 )
 def test_refused_run_after_keeps_finished_task_and_progress(
-    installed_launch_agent,
-    ledger_path,
-    monkeypatch,
-    parent,
-    child_fields,
-    next_reset_time,
-    error,
+    installed_launch_agent, ledger_path, parent, error
 ):
-    if next_reset_time is not None:
-        monkeypatch.setattr(claude, "next_reset_time", next_reset_time)
     tasks = {
         support.PARENT_ID: parent,
-        support.CHILD_ID: finished_task(support.CHILD_ID, **child_fields),
+        support.CHILD_ID: finished_task(support.CHILD_ID),
     }
     support.write_tasks(ledger_path, tasks)
     progress_path = progress_log.progress_path(tasks[support.CHILD_ID]["session_id"])
@@ -241,7 +206,7 @@ def test_cancelling_task_cancels_waiting_dependents(
     assert {task_id: task["status"] for task_id, task in tasks.items()} == expected_statuses
 
 
-def test_after_successful_parent_schedules_task_normally(
+def test_after_successful_parent_starts_task_right_away(
     installed_launch_agent, ledger_path, monkeypatch
 ):
     monkeypatch.setattr(claude, "next_reset_time", lambda _environment: support.RESET_TIME)
@@ -252,7 +217,7 @@ def test_after_successful_parent_schedules_task_normally(
     cli.main(["run", support.CHILD_PROMPT, "--after", support.PARENT_ID])
     child = support.read_task(ledger_path, support.CHILD_ID)
     assert child["status"] == ledger.STATUS_SCHEDULED
-    assert datetime.fromisoformat(child["due_at"]) == support.RESET_TIME
+    assert datetime.fromisoformat(child["due_at"]) <= datetime.now(UTC)
 
 
 @pytest.mark.parametrize("status", [None, ledger.STATUS_CANCELLED])
@@ -282,8 +247,9 @@ def test_cancel_marks_task_cancelled_and_does_not_run_executor(
     [
         pytest.param(["--now"], None, None, id="now"),
         pytest.param(["--at", support.AT_TEXT], None, support.RESET_TIME, id="at"),
-        pytest.param([], None, None, id="no-usage-window"),
-        pytest.param([], support.RESET_TIME, support.RESET_TIME, id="usage-window"),
+        pytest.param([], support.RESET_TIME, None, id="default"),
+        pytest.param(["--at", "reset"], None, None, id="no-usage-window"),
+        pytest.param(["--at", "reset"], support.RESET_TIME, support.RESET_TIME, id="reset"),
     ],
 )
 def test_retry_runs_failed_task_in_new_session(
@@ -327,7 +293,40 @@ def test_reschedule_refuses_unknown_and_non_scheduled_tasks(ledger_path, monkeyp
     )
 
     with pytest.raises(SystemExit, match=support.TASK_ID):
-        cli.main(["reschedule", support.TASK_ID])
+        cli.main(["reschedule", support.TASK_ID, "--at", "reset"])
+
+
+@pytest.mark.parametrize(
+    ("schedule_arguments", "reset_time", "expected_due_at"),
+    [
+        pytest.param([], support.RESET_TIME, None, id="default"),
+        pytest.param(["--at", "reset"], None, None, id="no-usage-window"),
+        pytest.param(["--at", "reset"], support.RESET_TIME, support.RESET_TIME, id="reset"),
+    ],
+)
+@pytest.mark.parametrize("command", ["run", "reschedule"])
+def test_run_and_reschedule_wait_for_reset_only_when_asked(
+    installed_launch_agent,
+    ledger_path,
+    monkeypatch,
+    command,
+    schedule_arguments,
+    reset_time,
+    expected_due_at,
+):
+    monkeypatch.setattr(claude, "next_reset_time", lambda _environment: reset_time)
+    target = support.PROMPT
+    if command == "reschedule":
+        support.write_task(ledger_path, ledger.STATUS_SCHEDULED, due_at="2031-01-01T10:00:00+00:00")
+        target = support.TASK_ID
+
+    assert cli.main([command, target, *schedule_arguments]) == 0
+
+    due_at = datetime.fromisoformat(support.read_task(ledger_path)["due_at"])
+    if expected_due_at is None:
+        assert due_at <= datetime.now(UTC)
+    else:
+        assert due_at == expected_due_at
 
 
 def test_reschedule_changes_only_due_time(

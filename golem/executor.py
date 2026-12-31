@@ -56,8 +56,7 @@ def mark_task_waiting_for_reset(task_id: str, result: str, reset_time: datetime 
             else scheduling.planned_execution_time(
                 registry.task_usage_backend(task),
                 accounts.account_environment(os.environ.copy(), task.get("account")),
-                is_now=False,
-                at_text=None,
+                at_text=scheduling.AT_RESET,
             )
         )
     except SystemExit:
