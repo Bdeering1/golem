@@ -9,7 +9,7 @@ COVERED_DEFINITION_HASHES = {
         "has_unfinished_subagent_work": "41f87c8b607baf7e",
         "is_awaiting_restart_continuation": "a74d357dd5b69f7b",
         "is_continuation_start_retried": "4070ac7fc2f583f7",
-        "latest_run_outcome": "712abeaacb3d9938",
+        "latest_run_outcome": "1d8c3ccb00510cf3",
         "run_items": "9cad0d9985f9166c",
         "TERMINAL_ITEM_STATUSES": "0d01aebdff2a738f",
         "TERMINAL_RUN_STATUSES": "b7239c9d4f80c702",
