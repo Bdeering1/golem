@@ -91,7 +91,7 @@ fn is_folder_from_setup(tasks: &Tasks, task_id: &str) -> bool {
 /// When each folder was last used, in seconds since the epoch.
 pub type FolderTimes = HashMap<String, f64>;
 
-pub fn task_folders(tasks: &Tasks) -> FolderTimes {
+pub fn task_folder_times(tasks: &Tasks) -> FolderTimes {
     let mut folder_times = FolderTimes::new();
     for (task_id, task) in tasks {
         if is_folder_from_setup(tasks, task_id) {
@@ -104,10 +104,13 @@ pub fn task_folders(tasks: &Tasks) -> FolderTimes {
     folder_times
 }
 
-/// Whether the folder is a git worktree added to another checkout. A submodule's `.git` is a file
-/// too, but it points elsewhere.
-fn is_linked_worktree(folder: &Path) -> bool {
-    std::fs::read_to_string(folder.join(".git")).is_ok_and(|text| text.contains("/worktrees/"))
+/// Whether the folder is in a git worktree added to another checkout. A submodule's `.git` is a
+/// file too, but it points elsewhere.
+fn is_in_linked_worktree(folder: &Path) -> bool {
+    let git_path = (folder.ancestors().map(|ancestor| ancestor.join(".git"))).find(|p| p.exists());
+    git_path
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .is_some_and(|text| text.contains("/worktrees/"))
 }
 
 /// The folder's name and its parent's path.
@@ -147,7 +150,7 @@ impl NewTask {
     // ---- folders ----------------------------------------------------------------------------
 
     /// Lists more folders, except git worktrees and those that no longer exist. Keeps the
-    /// picker's highlighted row highlighted.
+    /// picker's highlighted row highlighted while it's listed.
     pub fn add_folders(&mut self, folder_times: FolderTimes) {
         let index = self.folder_picker.as_ref().map(|picker| picker.index);
         let previous: Vec<String> = (self.folder_matches().into_iter())
@@ -155,7 +158,7 @@ impl NewTask {
             .collect();
         for (folder, time) in folder_times {
             let path = Path::new(&folder);
-            if path.is_dir() && !is_linked_worktree(path) {
+            if path.is_dir() && !is_in_linked_worktree(path) {
                 let latest = self.folder_times.entry(folder).or_insert(time);
                 *latest = latest.max(time);
             }
@@ -171,8 +174,9 @@ impl NewTask {
         }
     }
 
+    /// Uses the folder, and lists it first so the reopened picker shows it.
     pub fn pick_folder(&mut self, folder: String) {
-        (self.folder_times.entry(folder.clone())).or_insert(f64::INFINITY);
+        self.folder_times.insert(folder.clone(), f64::INFINITY);
         self.folder = Some(folder);
         self.close_folder_picker();
     }
@@ -564,7 +568,7 @@ mod tests {
     }
 
     #[test]
-    fn task_folders_keep_the_latest_use_without_those_setup_scripts_chose() {
+    fn folder_times_keep_the_latest_use_without_those_setup_scripts_chose() {
         let task = |cwd: &str, started_at: &str, after: Option<&str>, setup_complete: bool| Task {
             cwd: cwd.to_string(),
             started_at: Some(started_at.to_string()),
@@ -581,7 +585,7 @@ mod tests {
                 task("/s", "1970-01-01T00:00:06Z", Some("s"), false),
             ),
         ]);
-        assert_eq!(task_folders(&tasks), folder_times(&[("/a", 3.0)]));
+        assert_eq!(task_folder_times(&tasks), folder_times(&[("/a", 3.0)]));
     }
 
     fn folder_times(folders: &[(&str, f64)]) -> FolderTimes {
@@ -618,6 +622,9 @@ mod tests {
         new_task.open_folder_picker(None);
         let recent = new_task.folder_matches();
         assert_eq!((recent.len(), recent[0]), (RECENT_FOLDER_LIMIT, "/src/19"));
+        new_task.pick_folder("/src/0".to_string());
+        new_task.open_folder_picker(Some("/src/0"));
+        assert_eq!(highlighted_folder(&new_task), Some("/src/0"));
         new_task.folder_picker.as_mut().unwrap().query.text = "golem".to_string();
         assert_eq!(
             new_task.folder_matches(),
@@ -647,7 +654,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!("golem-app-folders-{}", std::process::id()));
         let [submodule, worktree] = ["modules", "worktrees"].map(|kind| {
             let folder = root.join(kind);
-            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::create_dir_all(folder.join("app")).unwrap();
             std::fs::write(
                 folder.join(".git"),
                 format!("gitdir: /repo/.git/{kind}/a\n"),
@@ -659,6 +666,7 @@ mod tests {
         new_task.add_folders(folder_times(&[
             (&submodule, 1.0),
             (&worktree, 1.0),
+            (&format!("{worktree}/app"), 1.0),
             ("/missing", 1.0),
         ]));
         std::fs::remove_dir_all(&root).unwrap();

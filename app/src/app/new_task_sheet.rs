@@ -6,7 +6,7 @@ use gpui::{Bounds, PathPromptOptions, TextLayout, canvas, fill, size};
 
 use super::*;
 use crate::alias::{self, Alias, AliasTiming};
-use crate::new_task::{Field, NewTask, TIMINGS, Timing, folder_text, task_folders};
+use crate::new_task::{Field, NewTask, TIMINGS, Timing, folder_text, task_folder_times};
 
 pub(super) const NEW_TASK_PANEL_HEIGHT: f64 = 460.0;
 const TEXT_SIZE: f32 = 14.0;
@@ -145,9 +145,9 @@ impl BoardView {
             let config = alias::load_config();
             let is_t3_default = config.is_t3_default;
             let mut task = NewTask::new(self.new_task_count, config);
-            task.add_folders(task_folders(&self.snapshot.tasks));
+            task.add_folders(task_folder_times(&self.snapshot.tasks));
             if is_t3_default {
-                task.add_folders(self.t3_folders.clone());
+                task.add_folders(self.t3_folder_times.clone());
             }
             let selected = self.selected_row().map(|row| row.task_id.as_str());
             let selected_folder = selected.map(|task_id| self.snapshot.tasks[task_id].cwd.as_str());
@@ -184,7 +184,7 @@ impl BoardView {
         };
         let job = cx
             .background_executor()
-            .spawn(async move { golem.t3_project_folders() });
+            .spawn(async move { golem.t3_folder_times() });
         cx.spawn(async move |this, cx| {
             let Some(folders) = job.await else {
                 return;
@@ -193,7 +193,7 @@ impl BoardView {
                 if let Some(sheet) = this.new_task.as_mut() {
                     sheet.task.add_folders(folders.clone());
                 }
-                this.t3_folders = folders;
+                this.t3_folder_times = folders;
                 cx.notify();
             });
         })
@@ -227,7 +227,7 @@ impl BoardView {
             return;
         };
         sheet.task.pick_folder(folder);
-        self.reveal_new_task_field();
+        self.reveal_new_task_focus();
     }
 
     /// Opens the macOS folder dialog. The board hides meanwhile, since it floats above dialogs.
@@ -262,7 +262,7 @@ impl BoardView {
                     sheet
                         .task
                         .pick_folder(folder.to_string_lossy().into_owned());
-                    this.reveal_new_task_field();
+                    this.reveal_new_task_focus();
                 }
                 if !this.is_visible() {
                     this.show(window, cx);
@@ -354,7 +354,7 @@ impl BoardView {
             return;
         }
         sheet.task.add_step();
-        self.reveal_new_task_field();
+        self.reveal_new_task_focus();
         cx.notify();
     }
 
@@ -369,13 +369,14 @@ impl BoardView {
         if let Some(sheet) = self.new_task.as_mut() {
             sheet.task.field = field;
         }
-        self.reveal_new_task_field();
+        self.reveal_new_task_focus();
     }
 
-    /// Scrolls the sheet to the focused field. Its blocks are the prompt, the alias's preview,
-    /// the added steps, the folder and the timing.
-    fn reveal_new_task_field(&mut self) {
-        let Some(sheet) = self.new_task.as_mut() else {
+    /// Scrolls to the focused field, its caret and the highlighted choice on the next draw. The
+    /// sheet's blocks are the prompt, the alias's preview, the added steps, the folder and the
+    /// timing.
+    pub(super) fn reveal_new_task_focus(&mut self) {
+        let Some(sheet) = self.new_task.as_ref() else {
             return;
         };
         let step_count = sheet.task.steps.len();
@@ -386,15 +387,8 @@ impl BoardView {
             Field::Timing => step_count + 2,
         };
         sheet.body_scroll.scroll_to_item(block_index);
-        self.reveal_new_task_focus();
-    }
-
-    /// Scrolls to the caret and the highlighted choice on the next draw.
-    pub(super) fn reveal_new_task_focus(&mut self) {
-        if let Some(sheet) = self.new_task.as_ref() {
-            sheet.is_caret_revealed.set(false);
-            sheet.is_choice_revealed.set(false);
-        }
+        sheet.is_caret_revealed.set(false);
+        sheet.is_choice_revealed.set(false);
     }
 
     // ---- keyboard ---------------------------------------------------------------------------
@@ -449,7 +443,7 @@ impl BoardView {
                 KEY_ESCAPE if sheet.task.folder.is_none() => self.close_new_task(cx),
                 KEY_ESCAPE => {
                     sheet.task.close_folder_picker();
-                    self.reveal_new_task_field();
+                    self.reveal_new_task_focus();
                 }
                 KEY_ENTER => self.pick_folder_row(index, window, cx),
                 KEY_DOWN => self.move_in_new_task(1),
@@ -486,12 +480,12 @@ impl BoardView {
                         1
                     };
                     sheet.task.move_field(delta);
-                    self.reveal_new_task_field();
+                    self.reveal_new_task_focus();
                 }
             },
             // A held backspace that empties the step stops there.
             (KEY_BACKSPACE, Field::Step(_)) if !event.is_held && sheet.task.remove_empty_step() => {
-                self.reveal_new_task_field();
+                self.reveal_new_task_focus();
             }
             ("left" | "right", Field::Timing)
                 if sheet.task.timing != Timing::At || sheet.task.time.text.is_empty() =>

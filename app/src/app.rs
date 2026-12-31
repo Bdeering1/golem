@@ -272,7 +272,7 @@ pub struct BoardView {
     new_task: Option<NewTaskSheet>,
     new_task_count: u64,
     /// T3 Code's project folders as last fetched, listed until the next fetch finishes.
-    t3_folders: FolderTimes,
+    t3_folder_times: FolderTimes,
     /// The chain the new task prompt just queued, whose first move until then shows no toast.
     just_queued: Option<(String, Instant)>,
     toast: Option<Toast>,
@@ -489,7 +489,7 @@ impl BoardView {
             palette: None,
             new_task: None,
             new_task_count: 0,
-            t3_folders: FolderTimes::new(),
+            t3_folder_times: FolderTimes::new(),
             just_queued: None,
             toast: None,
             toast_count: 0,

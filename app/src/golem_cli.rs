@@ -328,7 +328,7 @@ impl Golem {
     }
 
     /// The folders of T3 Code's projects, or `None` when T3 Code can't be asked.
-    pub fn t3_project_folders(&self) -> Option<FolderTimes> {
+    pub fn t3_folder_times(&self) -> Option<FolderTimes> {
         let t3_home = std::env::var_os("T3CODE_HOME")
             .map(PathBuf::from)
             .unwrap_or_else(|| ledger::home_directory().join(".t3"));
@@ -429,6 +429,25 @@ mod tests {
         std::fs::write(&path, text).unwrap();
         Command::new("chmod").arg("+x").arg(&path).status().unwrap();
         path
+    }
+
+    #[test]
+    fn t3_folders_are_timed_by_their_latest_message_or_when_they_were_added() {
+        let shell: T3Shell = serde_json::from_str(
+            r#"{"projects": [
+                {"id": "a", "workspaceRoot": "/a", "createdAt": "1970-01-01T00:00:01Z"},
+                {"id": "b", "workspaceRoot": "/b", "createdAt": "1970-01-01T00:00:02Z"}
+            ], "threads": [
+                {"projectId": "a", "createdAt": "1970-01-01T00:00:03Z",
+                 "latestUserMessageAt": "1970-01-01T00:00:05Z"},
+                {"projectId": "a", "createdAt": "1970-01-01T00:00:04Z",
+                 "latestUserMessageAt": null},
+                {"projectId": null, "createdAt": "1970-01-01T00:00:09Z"}
+            ]}"#,
+        )
+        .unwrap();
+        let expected = FolderTimes::from([("/a".to_string(), 5.0), ("/b".to_string(), 2.0)]);
+        assert_eq!(shell.folder_times(), expected);
     }
 
     #[test]
