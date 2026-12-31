@@ -174,7 +174,7 @@ impl NewTask {
         }
     }
 
-    /// Uses the folder, and lists it first so the reopened picker shows it.
+    /// Uses the folder, and keeps it near the top so the reopened picker shows it.
     pub fn pick_folder(&mut self, folder: String) {
         self.folder_times.insert(folder.clone(), f64::INFINITY);
         self.folder = Some(folder);
