@@ -58,10 +58,9 @@ const TEMPLATE_QUOTE_ESCAPES: &str = "\"\\";
 static PLACEHOLDER_PATTERN: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\{(\d+)\}").expect("pattern is valid"));
 
-#[derive(Default)]
 pub struct GolemConfig {
     pub aliases: Vec<Alias>,
-    pub is_t3_default: bool,
+    pub default_backend: String,
 }
 
 #[derive(Clone)]
@@ -85,6 +84,9 @@ pub struct Expansion {
     pub prompt: String,
     pub then: Vec<String>,
     pub timing: Option<AliasTiming>,
+    pub backend: Option<String>,
+    /// What follows `--`, which golem passes to the agent.
+    pub agent_arguments: Vec<String>,
 }
 
 pub fn load_config() -> GolemConfig {
@@ -101,7 +103,9 @@ pub fn parse_config(text: &str) -> GolemConfig {
             .filter(|(name, _)| !BUILT_IN_COMMANDS.contains(&name.as_str()))
             .filter_map(|(name, template)| Alias::new(name, template.as_str()?))
             .collect(),
-        is_t3_default: default_backend == Some(ledger::BACKEND_T3),
+        default_backend: default_backend
+            .unwrap_or(ledger::BACKEND_CLAUDE)
+            .to_string(),
     }
 }
 
@@ -208,6 +212,7 @@ fn parse_run_command(words: &[String], folder: Option<&Path>) -> Option<Expansio
                 .or_else(|| words.next().cloned())
                 .unwrap_or_default();
             match name {
+                "--backend" => expansion.backend = Some(value),
                 "--at" if value.eq_ignore_ascii_case(RESET_TIME) => {
                     expansion.timing = Some(AliasTiming::Reset);
                 }
@@ -249,21 +254,24 @@ impl Alias {
     /// What golem queues for the alias with these arguments. Placeholders without an argument
     /// stay as they are.
     pub fn expand(&self, arguments: &[String], folder: Option<&Path>) -> Expansion {
-        let (template, _) = split_agent_arguments(&self.template);
+        let (template, agent_template) = split_agent_arguments(&self.template);
         let extra_arguments = arguments.iter().skip(self.required_argument_count());
-        let words: Vec<String> = (template.iter())
-            .map(|word| {
-                PLACEHOLDER_PATTERN
-                    .replace_all(word, |captures: &regex::Captures| {
-                        let number = captures[1].parse::<usize>().unwrap_or(0);
-                        let argument = number.checked_sub(1).and_then(|index| arguments.get(index));
-                        argument.map_or(captures[0].to_string(), String::clone)
-                    })
-                    .into_owned()
-            })
+        let substitute = |word: &String| {
+            PLACEHOLDER_PATTERN
+                .replace_all(word, |captures: &regex::Captures| {
+                    let number = captures[1].parse::<usize>().unwrap_or(0);
+                    let argument = number.checked_sub(1).and_then(|index| arguments.get(index));
+                    argument.map_or(captures[0].to_string(), String::clone)
+                })
+                .into_owned()
+        };
+        let words: Vec<String> = (template.iter().map(substitute))
             .chain(extra_arguments.cloned())
             .collect();
-        parse_run_command(&words, folder).unwrap_or_default()
+        Expansion {
+            agent_arguments: agent_template.iter().map(substitute).collect(),
+            ..parse_run_command(&words, folder).unwrap_or_default()
+        }
     }
 }
 
@@ -308,7 +316,8 @@ mod tests {
             .collect();
         names.sort();
         assert_eq!(names, ["here", "impl"]);
-        assert!(config.is_t3_default);
+        assert_eq!(config.default_backend, "t3");
+        assert_eq!(parse_config("").default_backend, "claude");
     }
 
     fn expansion(prompt: &str, then: &[&str], timing: Option<AliasTiming>) -> Expansion {
@@ -327,9 +336,12 @@ mod tests {
         let cases: [(&str, &[&str], Expansion); 6] = [
             (
                 "run --label {1} \"/impl {1} {2}\" --gate 'make test' --then /review \
-                 --then fix \"/fix {1}\" -- --effort high",
+                 --then fix \"/fix {1}\" -- --model {2}",
                 &["#190", "a b"],
-                expansion("/impl #190 a b", &["/review", "/fix #190"], None),
+                Expansion {
+                    agent_arguments: words(&["--model", "a b"]),
+                    ..expansion("/impl #190 a b", &["/review", "/fix #190"], None)
+                },
             ),
             (
                 "run \"/impl {1} \\$5\" --now",
@@ -339,7 +351,10 @@ mod tests {
             (
                 "run --backend codex",
                 &["fix it", "--at", "9pm", "--then=- check it"],
-                expansion("fix it", &["- check it"], Some(at)),
+                Expansion {
+                    backend: Some("codex".to_string()),
+                    ..expansion("fix it", &["- check it"], Some(at))
+                },
             ),
             (
                 "-C /work -C={1} run x --at=reset",

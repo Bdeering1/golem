@@ -5,10 +5,13 @@ use std::cell::Cell;
 use gpui::{Bounds, PathPromptOptions, TextLayout, canvas, fill, size};
 
 use super::*;
+use crate::agent_controls::{self, BACKENDS, DEFAULT_LABEL};
 use crate::alias::{self, Alias, AliasTiming};
+use crate::golem_cli;
+use crate::ledger::BACKEND_T3;
 use crate::new_task::{Field, NewTask, TIMINGS, Timing, folder_text, task_folder_times};
 
-pub(super) const NEW_TASK_PANEL_HEIGHT: f64 = 460.0;
+pub(super) const NEW_TASK_PANEL_HEIGHT: f64 = 570.0;
 const TEXT_SIZE: f32 = 14.0;
 const STEP_MAX_HEIGHT: f32 = 168.0;
 const PREVIEW_LINE_LIMIT: usize = 6;
@@ -16,10 +19,13 @@ const CHOICE_ROW_HEIGHT: f32 = 26.0;
 /// Choice rows start this far left of their column, so their text lines up with the steps.
 const CHOICE_PADDING: f32 = 8.0;
 const CHOICE_LIST_MAX_HEIGHT: f32 = CHOICE_ROW_HEIGHT * 5.5;
-const LABEL_WIDTH: f32 = 52.0;
+const LABEL_WIDTH: f32 = 64.0;
 const SIDE_PADDING: f32 = 12.0;
 const ALIAS_NAME_MAX_WIDTH: f32 = 140.0;
 const STEP_LABEL: &str = "Then";
+const BACKEND_LABEL: &str = "Backend";
+const MODEL_LABEL: &str = "Model";
+const EFFORT_LABEL: &str = "Effort";
 const CARET_WIDTH: f32 = 1.5;
 const ENTER_SYMBOL: &str = "\u{23ce}";
 
@@ -29,7 +35,7 @@ pub(super) struct NewTaskSheet {
     error: Option<String>,
     body_scroll: ScrollHandle,
     step_scroll: ScrollHandle,
-    /// The alias matches or the folder picker's list; only one shows at a time.
+    /// The alias matches or a picker's list; only one shows at a time.
     choice_scroll: ScrollHandle,
     /// The edited step's text as last drawn, for moving the caret between lines.
     step_layout: Option<TextLayout>,
@@ -143,8 +149,9 @@ impl BoardView {
         if self.new_task.is_none() {
             self.new_task_count += 1;
             let config = alias::load_config();
-            let is_t3_default = config.is_t3_default;
-            let mut task = NewTask::new(self.new_task_count, config);
+            let is_t3_default = config.default_backend == BACKEND_T3;
+            let models = agent_controls::load_models(&golem_cli::t3_home());
+            let mut task = NewTask::new(self.new_task_count, config, models);
             task.add_folders(task_folder_times(&self.snapshot.tasks));
             if is_t3_default {
                 task.add_folders(self.t3_folder_times.clone());
@@ -171,6 +178,7 @@ impl BoardView {
     pub(super) fn refresh_new_task_sources(&mut self, cx: &mut Context<Self>) {
         if let Some(sheet) = self.new_task.as_mut() {
             sheet.task.config = alias::load_config();
+            sheet.task.models = agent_controls::load_models(&golem_cli::t3_home());
             self.fetch_t3_folders(cx);
         }
     }
@@ -178,7 +186,8 @@ impl BoardView {
     /// Adds T3 Code's projects to the folder list when golem runs tasks there by default.
     fn fetch_t3_folders(&mut self, cx: &mut Context<Self>) {
         let sheet = self.new_task.as_ref();
-        let is_t3_default = sheet.is_some_and(|sheet| sheet.task.config.is_t3_default);
+        let is_t3_default =
+            sheet.is_some_and(|sheet| sheet.task.config.default_backend == BACKEND_T3);
         let Some(golem) = self.golem.clone().filter(|_| is_t3_default) else {
             return;
         };
@@ -212,6 +221,20 @@ impl BoardView {
         if let Some(sheet) = self.new_task.as_mut() {
             let folder = sheet.task.folder.clone();
             sheet.task.open_folder_picker(folder.as_deref());
+        }
+        self.reveal_new_task_focus();
+    }
+
+    fn open_model_picker(&mut self) {
+        if let Some(sheet) = self.new_task.as_mut() {
+            sheet.task.open_model_picker();
+        }
+        self.reveal_new_task_focus();
+    }
+
+    fn pick_model_row(&mut self, index: usize) {
+        if let Some(sheet) = self.new_task.as_mut() {
+            sheet.task.pick_model(index);
         }
         self.reveal_new_task_focus();
     }
@@ -350,7 +373,7 @@ impl BoardView {
         let Some(sheet) = self.new_task.as_mut() else {
             return;
         };
-        if sheet.task.is_queuing || sheet.task.folder_picker.is_some() {
+        if sheet.task.is_queuing || sheet.task.picker().is_some() {
             return;
         }
         sheet.task.add_step();
@@ -373,8 +396,8 @@ impl BoardView {
     }
 
     /// Scrolls to the focused field, its caret and the highlighted choice on the next draw. The
-    /// sheet's blocks are the prompt, the alias's preview, the added steps, the folder and the
-    /// timing.
+    /// sheet's blocks are the prompt, the alias's preview, the added steps, the folder, the
+    /// backend, the model, the effort and the timing.
     pub(super) fn reveal_new_task_focus(&mut self) {
         let Some(sheet) = self.new_task.as_ref() else {
             return;
@@ -384,7 +407,10 @@ impl BoardView {
             Field::Step(0) => 0,
             Field::Step(index) => index + 1,
             Field::Folder => step_count + 1,
-            Field::Timing => step_count + 2,
+            Field::Backend => step_count + 2,
+            Field::Model => step_count + 3,
+            Field::Effort => step_count + 4,
+            Field::Timing => step_count + 5,
         };
         sheet.body_scroll.scroll_to_item(block_index);
         sheet.is_caret_revealed.set(false);
@@ -397,13 +423,13 @@ impl BoardView {
     pub(super) fn after_new_task_edit(&mut self) {
         if let Some(sheet) = self.new_task.as_mut() {
             sheet.task.match_index = 0;
-            if let Some(picker) = sheet.task.folder_picker.as_mut() {
+            if let Some(picker) = sheet.task.picker_mut() {
                 picker.index = 0;
             }
         }
     }
 
-    /// Moves the alias or folder highlight, the timing, or the caret by a line.
+    /// Moves the alias or picker highlight, the focused control's choice, or the caret by a line.
     pub(super) fn move_in_new_task(&mut self, delta: isize) {
         let Some(sheet) = self.new_task.as_mut() else {
             return;
@@ -411,8 +437,8 @@ impl BoardView {
         if sheet.task.is_queuing {
             return;
         }
-        if sheet.task.folder_picker.is_some() {
-            sheet.task.move_folder_highlight(delta);
+        if sheet.task.picker().is_some() {
+            sheet.task.move_picker_highlight(delta);
             return;
         }
         let match_count = sheet.task.matches().len();
@@ -421,7 +447,9 @@ impl BoardView {
                 sheet.task.match_index = wrapped_index(sheet.task.match_index, delta, match_count);
             }
             Field::Step(_) => sheet.move_caret_by_line(delta),
-            Field::Folder => {}
+            Field::Folder | Field::Model => {}
+            Field::Backend => sheet.task.move_backend(delta),
+            Field::Effort => sheet.task.move_effort(delta),
             Field::Timing => sheet.task.move_timing(delta),
         }
     }
@@ -454,6 +482,22 @@ impl BoardView {
             }
             return;
         }
+        if let Some(picker) = &sheet.task.model_picker {
+            let index = picker.index;
+            match key {
+                KEY_ESCAPE => {
+                    sheet.task.model_picker = None;
+                    self.reveal_new_task_focus();
+                }
+                KEY_ENTER => self.pick_model_row(index),
+                KEY_DOWN => self.move_in_new_task(1),
+                KEY_UP => self.move_in_new_task(-1),
+                _ => {
+                    self.edit_active_input(key, typed);
+                }
+            }
+            return;
+        }
         if key == KEY_ESCAPE {
             self.close_new_task(cx);
             return;
@@ -468,6 +512,7 @@ impl BoardView {
                 self.edit_active_input(KEY_INSERT, "\n");
             }
             (KEY_ENTER, Field::Folder) => self.reopen_folder_picker(),
+            (KEY_ENTER, Field::Model) => self.open_model_picker(),
             (KEY_ENTER, _) => self.queue_new_task(cx),
             (KEY_DOWN, _) => self.move_in_new_task(1),
             (KEY_UP, _) => self.move_in_new_task(-1),
@@ -486,6 +531,9 @@ impl BoardView {
             // A held backspace that empties the step stops there.
             (KEY_BACKSPACE, Field::Step(_)) if !event.is_held && sheet.task.remove_empty_step() => {
                 self.reveal_new_task_focus();
+            }
+            ("left" | "right", Field::Backend | Field::Effort) => {
+                self.move_in_new_task(if key == "left" { -1 } else { 1 });
             }
             ("left" | "right", Field::Timing)
                 if sheet.task.timing != Timing::At || sheet.task.time.text.is_empty() =>
@@ -510,14 +558,14 @@ impl BoardView {
             return;
         }
         let single_line_text = text.split_whitespace().collect::<Vec<_>>().join(" ");
-        let text = match (&sheet.task.folder_picker, sheet.task.field) {
+        let text = match (sheet.task.picker(), sheet.task.field) {
             (Some(_), _) => single_line_text,
             (None, Field::Step(_)) => text.replace("\r\n", "\n"),
-            (None, Field::Folder) => return,
             (None, Field::Timing) => {
                 sheet.task.timing = Timing::At;
                 single_line_text
             }
+            (None, _) => return,
         };
         self.edit_active_input(KEY_INSERT, &text);
     }
@@ -759,16 +807,127 @@ impl BoardView {
                         cx.notify();
                     }))
             });
-        let list = div()
-            .id("folders")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .track_scroll(&sheet.choice_scroll)
-            .p(px(5.))
-            .children(rows);
+        let list = sheet.picker_list("folders").children(rows);
         let search = self.render_search_row("folder-query", "Search folders", theme, cx);
         Some(div().flex().flex_col().min_h_0().child(search).child(list))
+    }
+
+    fn render_model_picker(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<Div> {
+        let sheet = self.new_task.as_ref()?;
+        let current = sheet.task.model_picker.as_ref()?.index;
+        let matches = sheet.task.model_matches();
+        let rows = matches.iter().enumerate().map(|(index, model)| {
+            let is_current = index == current;
+            let name = model.map_or(DEFAULT_LABEL, |model| &model.name).to_string();
+            choice_row(("model", index), is_current, theme)
+                .child(div().flex_none().child(name))
+                .children(model.map(|model| dim_text(model.slug.clone(), is_current, theme)))
+                .when(is_current, |this| this.child(sheet.choice_revealer()))
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.pick_model_row(index);
+                    cx.notify();
+                }))
+        });
+        let list = sheet.picker_list("models").children(rows);
+        let search = self.render_search_row("model-query", "Search models", theme, cx);
+        Some(div().flex().flex_col().min_h_0().child(search).child(list))
+    }
+
+    /// A row of choices for the field, picked by index.
+    fn render_choices(
+        &self,
+        field: Field,
+        label: &'static str,
+        choices: Vec<(String, bool)>,
+        pick: fn(&mut NewTask, usize),
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let is_focused = (self.new_task.as_ref()).is_some_and(|sheet| sheet.task.field == field);
+        let choices = (choices.into_iter().enumerate()).map(|(index, (choice, is_picked))| {
+            choice_row((label, index), is_picked && is_focused, theme)
+                .when(is_picked && !is_focused, |this| this.bg(theme.fill))
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    if let Some(sheet) = this.new_task.as_mut() {
+                        pick(&mut sheet.task, index);
+                    }
+                    this.focus_new_task_field(field);
+                    cx.notify();
+                }))
+                .child(choice)
+        });
+        labelled_row(label, theme).child(
+            div()
+                .ml(px(-CHOICE_PADDING))
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_wrap()
+                .gap(px(2.))
+                .children(choices),
+        )
+    }
+
+    /// The backend, model and effort rows. The effort's is empty when the model offers none.
+    fn render_agent(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<[Div; 3]> {
+        let task = &self.new_task.as_ref()?.task;
+        let controls = task.agent_controls();
+        let locked_row = |label, value| {
+            labelled_row(label, theme)
+                .items_center()
+                .child(locked_value(theme).child(value))
+        };
+
+        let backend = if controls.is_backend_locked {
+            locked_row(BACKEND_LABEL, controls.backend.clone())
+        } else {
+            let choices = BACKENDS.map(|name| (name.to_string(), name == controls.backend));
+            let pick = NewTask::pick_backend;
+            self.render_choices(
+                Field::Backend,
+                BACKEND_LABEL,
+                choices.into(),
+                pick,
+                theme,
+                cx,
+            )
+            .items_center()
+        };
+
+        let model = if controls.model.is_locked {
+            locked_row(MODEL_LABEL, controls.model_label())
+        } else {
+            let is_focused = task.field == Field::Model;
+            let row = choice_row("picked-model", is_focused, theme)
+                .flex_1()
+                .min_w_0()
+                .ml(px(-CHOICE_PADDING))
+                .child(div().flex_1().child(controls.model_label()))
+                .when(is_focused, |this| {
+                    this.child(filled_kbd(ENTER_SYMBOL, theme))
+                })
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.focus_new_task_field(Field::Model);
+                    this.open_model_picker();
+                    cx.notify();
+                }));
+            labelled_row(MODEL_LABEL, theme).items_center().child(row)
+        };
+
+        let effort = if controls.effort.is_locked {
+            locked_row(EFFORT_LABEL, controls.effort_label())
+        } else if controls.is_effort_shown() {
+            let picked = controls.effort.value.as_ref();
+            let levels = (controls.effort_levels.iter())
+                .map(|level| (level.label.clone(), picked == Some(&level.id)));
+            let choices = [(DEFAULT_LABEL.to_string(), picked.is_none())];
+            let choices = choices.into_iter().chain(levels).collect();
+            let pick = NewTask::pick_effort;
+            self.render_choices(Field::Effort, EFFORT_LABEL, choices, pick, theme, cx)
+        } else {
+            div()
+        };
+        Some([backend, model, effort])
     }
 
     fn render_timing(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<Div> {
@@ -830,7 +989,9 @@ impl BoardView {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let max_height = self.panel_height() - f64::from(SHEET_TOP) * 2.;
-        let content = match self.render_folder_picker(theme, cx) {
+        let picker =
+            (self.render_folder_picker(theme, cx)).or_else(|| self.render_model_picker(theme, cx));
+        let content = match picker {
             Some(picker) => picker,
             None => self.render_task_prompt(theme, cx)?,
         };
@@ -872,6 +1033,7 @@ impl BoardView {
         let matches = self.render_alias_matches(theme, cx);
         let preview = self.render_alias_preview(theme);
         let folder = self.render_folder(theme, cx)?;
+        let agent = self.render_agent(theme, cx)?;
         let timing = self.render_timing(theme, cx)?;
         let sheet = self.new_task.as_ref()?;
         let queue_label = if sheet.task.is_queuing {
@@ -879,8 +1041,8 @@ impl BoardView {
         } else {
             "Queue"
         };
-        // On the folder, Return opens the picker instead.
-        let queue_key = if sheet.task.field == Field::Folder {
+        // On the folder and model, Return opens a picker instead.
+        let queue_key = if matches!(sheet.task.field, Field::Folder | Field::Model) {
             ""
         } else {
             ENTER_SYMBOL
@@ -917,6 +1079,7 @@ impl BoardView {
             .child(div().children(matches).children(preview))
             .children(steps)
             .child(folder.border_t_1().border_color(theme.line))
+            .children(agent)
             .child(timing);
         let error = sheet.error.clone().map(|error| {
             let error_icon = icon(theme::status_icon(Status::Failed), 12., theme.red);
@@ -973,6 +1136,16 @@ impl BoardView {
 }
 
 impl NewTaskSheet {
+    fn picker_list(&self, id: &'static str) -> Stateful<Div> {
+        div()
+            .id(id)
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .track_scroll(&self.choice_scroll)
+            .p(px(5.))
+    }
+
     /// A child for the highlighted choice that scrolls the list to it. `scroll_to_item` can't:
     /// it measures against the list that last used the handle.
     fn choice_revealer(&self) -> impl IntoElement + use<> {

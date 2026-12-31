@@ -31,7 +31,7 @@ const THREAD_STATE_UNSETTLED: &str = "unsettled";
 const THREAD_OPEN_TEXT: &str = "thread open, no PR";
 const THREAD_DETAIL_PREFIX: &str = "thread ";
 const MODEL_ARGUMENT: &str = "--model";
-const PROVIDER_ARGUMENT: &str = "--provider";
+pub const PROVIDER_ARGUMENT: &str = "--provider";
 const DEFAULT_ACCOUNT_TEXT: &str = "default";
 pub const SHELL_PROMPT: &str = "$ ";
 
@@ -1265,7 +1265,7 @@ pub fn branch_name(task: &Task) -> Option<&str> {
 }
 
 /// The value of the last agent flag given as `--name value` or `--name=value`, as the CLIs read it.
-fn agent_argument_value<'a>(agent_args: &'a [String], name: &str) -> Option<&'a str> {
+pub fn agent_argument_value<'a>(agent_args: &'a [String], name: &str) -> Option<&'a str> {
     agent_args
         .iter()
         .enumerate()

@@ -1,3 +1,4 @@
+mod agent_controls;
 mod alias;
 mod app;
 mod board;
