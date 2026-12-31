@@ -756,8 +756,20 @@ mod tests {
         pick_model(&mut deep, "claude-opus-5-5");
         assert!(!deep.fields().contains(&Field::Effort));
         assert_eq!(queued_arguments(&deep), "deep -- --model claude-opus-5-5");
-        pick_backend(&mut deep, "codex");
-        assert!(deep.run_request("/work").is_err());
+    }
+
+    #[test]
+    fn alias_arguments_the_picked_backend_lacks_are_rejected() {
+        for (text, backend) in [
+            ("impl 1 -- --effort high", "codex"),
+            ("impl 1 -- -m gpt-6-astra", "claude"),
+            ("impl 1 -- -c model_reasoning_effort=high", "claude"),
+        ] {
+            let mut new_task = new_task(&[text]);
+            pick_alias(&mut new_task, "impl");
+            pick_backend(&mut new_task, backend);
+            assert!(new_task.run_request("/work").is_err(), "{text}");
+        }
     }
 
     #[test]

@@ -11,7 +11,6 @@ use crate::ledger::{BACKEND_CLAUDE, BACKEND_CODEX, BACKEND_T3, DEFAULT_T3_PROVID
 
 pub const BACKENDS: [&str; 3] = [BACKEND_CLAUDE, BACKEND_CODEX, BACKEND_T3];
 pub const DEFAULT_LABEL: &str = "Default";
-const MODEL_ARGUMENT: &str = "--model";
 const SHORT_MODEL_ARGUMENT: &str = "-m";
 const EFFORT_ARGUMENT: &str = "--effort";
 const CONFIG_ARGUMENT: &str = "--config";
@@ -178,18 +177,14 @@ impl<'a> AgentControls<'a> {
         let backend = (expansion.backend.as_ref())
             .or(picks.backend.as_ref())
             .map_or(default_backend, String::as_str);
-        let (is_codex, is_t3) = (backend == BACKEND_CODEX, backend == BACKEND_T3);
+        let is_t3 = backend == BACKEND_T3;
         let argument = |name| {
             board::agent_argument_value(&expansion.agent_arguments, name).map(str::to_string)
         };
-        let codex_config = |key| {
-            is_codex
-                .then(|| codex_config_value(&expansion.agent_arguments, key))
-                .flatten()
-        };
+        let codex_config = |key| codex_config_value(&expansion.agent_arguments, key);
         let locked_provider = argument(board::PROVIDER_ARGUMENT).filter(|_| is_t3);
-        let locked_model = argument(MODEL_ARGUMENT)
-            .or_else(|| argument(SHORT_MODEL_ARGUMENT).filter(|_| is_codex))
+        let locked_model = argument(board::MODEL_ARGUMENT)
+            .or_else(|| argument(SHORT_MODEL_ARGUMENT))
             .or_else(|| codex_config(CODEX_MODEL_KEY));
         let locked_effort = argument(EFFORT_ARGUMENT).or_else(|| codex_config(CODEX_EFFORT_KEY));
 
@@ -222,7 +217,12 @@ impl<'a> AgentControls<'a> {
 
         // golem checks a t3 task's arguments itself.
         let foreign_arguments: &[&'static str] = match backend {
-            BACKEND_CLAUDE => &[board::PROVIDER_ARGUMENT, SHORT_MODEL_ARGUMENT],
+            BACKEND_CLAUDE => &[
+                board::PROVIDER_ARGUMENT,
+                SHORT_MODEL_ARGUMENT,
+                SHORT_CONFIG_ARGUMENT,
+                CONFIG_ARGUMENT,
+            ],
             BACKEND_CODEX => &[board::PROVIDER_ARGUMENT, EFFORT_ARGUMENT],
             _ => &[],
         };
@@ -269,7 +269,7 @@ impl<'a> AgentControls<'a> {
             if let Some(model) = model.filter(|_| is_t3 && !self.is_provider_locked) {
                 arguments.extend([board::PROVIDER_ARGUMENT.to_string(), model.provider.into()]);
             }
-            arguments.extend([MODEL_ARGUMENT.to_string(), slug]);
+            arguments.extend([board::MODEL_ARGUMENT.to_string(), slug]);
         }
         if let Some(effort) = self.effort.picked() {
             arguments.extend(if is_codex {

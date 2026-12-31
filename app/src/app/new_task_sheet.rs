@@ -234,6 +234,7 @@ impl BoardView {
 
     fn pick_model_row(&mut self, index: usize) {
         if let Some(sheet) = self.new_task.as_mut() {
+            sheet.error = None;
             sheet.task.pick_model(index);
         }
         self.reveal_new_task_focus();
@@ -448,8 +449,14 @@ impl BoardView {
             }
             Field::Step(_) => sheet.move_caret_by_line(delta),
             Field::Folder | Field::Model => {}
-            Field::Backend => sheet.task.move_backend(delta),
-            Field::Effort => sheet.task.move_effort(delta),
+            Field::Backend => {
+                sheet.error = None;
+                sheet.task.move_backend(delta);
+            }
+            Field::Effort => {
+                sheet.error = None;
+                sheet.task.move_effort(delta);
+            }
             Field::Timing => sheet.task.move_timing(delta),
         }
     }
@@ -465,31 +472,21 @@ impl BoardView {
         let Some(sheet) = self.new_task.as_mut() else {
             return;
         };
-        if let Some(picker) = &sheet.task.folder_picker {
+        if let Some(picker) = sheet.task.picker() {
             let index = picker.index;
+            let is_model_picker = sheet.task.model_picker.is_some();
             match key {
+                KEY_ESCAPE if is_model_picker => {
+                    sheet.task.model_picker = None;
+                    self.reveal_new_task_focus();
+                }
                 KEY_ESCAPE if sheet.task.folder.is_none() => self.close_new_task(cx),
                 KEY_ESCAPE => {
                     sheet.task.close_folder_picker();
                     self.reveal_new_task_focus();
                 }
+                KEY_ENTER if is_model_picker => self.pick_model_row(index),
                 KEY_ENTER => self.pick_folder_row(index, window, cx),
-                KEY_DOWN => self.move_in_new_task(1),
-                KEY_UP => self.move_in_new_task(-1),
-                _ => {
-                    self.edit_active_input(key, typed);
-                }
-            }
-            return;
-        }
-        if let Some(picker) = &sheet.task.model_picker {
-            let index = picker.index;
-            match key {
-                KEY_ESCAPE => {
-                    sheet.task.model_picker = None;
-                    self.reveal_new_task_focus();
-                }
-                KEY_ENTER => self.pick_model_row(index),
                 KEY_DOWN => self.move_in_new_task(1),
                 KEY_UP => self.move_in_new_task(-1),
                 _ => {
@@ -849,6 +846,7 @@ impl BoardView {
                 .when(is_picked && !is_focused, |this| this.bg(theme.fill))
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     if let Some(sheet) = this.new_task.as_mut() {
+                        sheet.error = None;
                         pick(&mut sheet.task, index);
                     }
                     this.focus_new_task_field(field);
