@@ -111,6 +111,15 @@ fn choice_row(id: impl Into<ElementId>, is_current: bool, theme: &Theme) -> Stat
         })
 }
 
+/// Holds a value the alias sets, which can't be changed.
+fn locked_value(theme: &Theme) -> Div {
+    div()
+        .h(px(CHOICE_ROW_HEIGHT))
+        .flex()
+        .items_center()
+        .text_color(theme.text_3)
+}
+
 fn dim_text(text: String, is_current: bool, theme: &Theme) -> Div {
     div()
         .flex_1()
@@ -692,23 +701,40 @@ impl BoardView {
         Some(div().children(prompt).children(steps))
     }
 
-    fn folder_row(folder: &str, index: usize, is_current: bool, theme: &Theme) -> Stateful<Div> {
+    fn folder_labels(folder: &str, is_current: bool, theme: &Theme) -> [Div; 2] {
         let (name, parent) = folder_text(folder);
+        [
+            div()
+                .min_w_0()
+                .truncate()
+                .text_ellipsis_middle()
+                .child(name),
+            dim_text(parent, is_current, theme).text_ellipsis_start(),
+        ]
+    }
+
+    fn folder_row(folder: &str, index: usize, is_current: bool, theme: &Theme) -> Stateful<Div> {
         choice_row(("folder", index), is_current, theme)
-            .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .text_ellipsis_middle()
-                    .child(name),
-            )
-            .child(dim_text(parent, is_current, theme).text_ellipsis_start())
+            .children(Self::folder_labels(folder, is_current, theme))
     }
 
     fn render_folder(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<Div> {
         let task = &self.new_task.as_ref()?.task;
+        let folder = task.effective_folder()?;
+        let labelled = labelled_row("Folder", theme).items_center();
+        if task.is_folder_locked() {
+            return Some(
+                labelled.child(
+                    locked_value(theme)
+                        .flex_1()
+                        .min_w_0()
+                        .gap(px(8.))
+                        .children(Self::folder_labels(&folder, false, theme)),
+                ),
+            );
+        }
         let is_focused = task.field == Field::Folder;
-        let row = Self::folder_row(task.folder.as_deref()?, 0, is_focused, theme)
+        let row = Self::folder_row(&folder, 0, is_focused, theme)
             .flex_1()
             .min_w_0()
             .ml(px(-CHOICE_PADDING))
@@ -719,7 +745,7 @@ impl BoardView {
                 this.reopen_folder_picker();
                 cx.notify();
             }));
-        Some(labelled_row("Folder", theme).items_center().child(row))
+        Some(labelled.child(row))
     }
 
     fn render_folder_picker(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<Div> {
@@ -756,16 +782,7 @@ impl BoardView {
         let row = labelled_row("Start", theme).items_center();
         if let Some(timing) = sheet.task.locked_timing() {
             let label = alias_timing_label(&timing);
-            return Some(
-                row.child(
-                    div()
-                        .h(px(CHOICE_ROW_HEIGHT))
-                        .flex()
-                        .items_center()
-                        .text_color(theme.text_3)
-                        .child(label),
-                ),
-            );
+            return Some(row.child(locked_value(theme).child(label)));
         }
         let is_focused = sheet.task.field == Field::Timing;
         let choices = TIMINGS.into_iter().enumerate().map(|(index, timing)| {

@@ -80,6 +80,8 @@ pub enum AliasTiming {
 
 #[derive(Debug, Default, PartialEq)]
 pub struct Expansion {
+    /// The alias's `-C`, which golem resolves against the folder it runs in.
+    pub directory: Option<String>,
     pub prompt: String,
     pub then: Vec<String>,
     pub timing: Option<AliasTiming>,
@@ -149,17 +151,20 @@ pub fn split_agent_arguments(words: &[String]) -> (&[String], &[String]) {
     }
 }
 
-/// The words after `golem run`, or `None` when they run another command.
-fn run_arguments(mut words: &[String]) -> Option<&[String]> {
-    while let Some(option) = words
-        .first()
-        .filter(|word| word.starts_with(DIRECTORY_OPTION))
-    {
-        let word_count = if option == DIRECTORY_OPTION { 2 } else { 1 };
-        words = words.get(word_count..)?;
+/// The last `-C` directory and the words after `golem run`, or `None` when they run another
+/// command.
+fn split_run_command(mut words: &[String]) -> Option<(Option<&str>, &[String])> {
+    let mut directory = None;
+    while let Some(value) = (words.first()).and_then(|word| word.strip_prefix(DIRECTORY_OPTION)) {
+        words = &words[1..];
+        directory = Some(value.strip_prefix('=').unwrap_or(value));
+        if value.is_empty() {
+            directory = Some(words.first()?);
+            words = &words[1..];
+        }
     }
     let (command, arguments) = words.split_first()?;
-    (command == "run").then_some(arguments)
+    (command == "run").then_some((directory, arguments))
 }
 
 /// Whether `golem run` reads this word as an option; text with a space is a value.
@@ -169,8 +174,13 @@ fn is_option(word: &str) -> bool {
     is_known || (word.len() > 1 && word.starts_with('-') && !word.contains(' '))
 }
 
-fn parse_run_arguments(arguments: &[String], folder: Option<&Path>) -> Expansion {
-    let mut expansion = Expansion::default();
+fn parse_run_command(words: &[String], folder: Option<&Path>) -> Option<Expansion> {
+    let (directory, arguments) = split_run_command(words)?;
+    let folder = (folder.unwrap_or(Path::new(""))).join(directory.unwrap_or_default());
+    let mut expansion = Expansion {
+        directory: directory.map(str::to_string),
+        ..Expansion::default()
+    };
     let mut prompt: Option<String> = None;
     let mut words = arguments.iter().peekable();
     while let Some(word) = words.next() {
@@ -204,7 +214,7 @@ fn parse_run_arguments(arguments: &[String], folder: Option<&Path>) -> Expansion
                 "--at" => expansion.timing = Some(AliasTiming::At(value)),
                 "--after" => expansion.timing = Some(AliasTiming::After(value)),
                 "--file" => {
-                    let path = folder.unwrap_or(Path::new("")).join(&value);
+                    let path = folder.join(&value);
                     prompt = Some(std::fs::read_to_string(path).unwrap_or(value));
                 }
                 _ => {}
@@ -212,7 +222,7 @@ fn parse_run_arguments(arguments: &[String], folder: Option<&Path>) -> Expansion
         }
     }
     expansion.prompt = prompt.unwrap_or_default();
-    expansion
+    Some(expansion)
 }
 
 impl Alias {
@@ -221,7 +231,7 @@ impl Alias {
         // golem rejects a template it can't split, so its preview only needs to be close.
         let template = split_words(template, TEMPLATE_QUOTE_ESCAPES)
             .unwrap_or_else(|| template.split_whitespace().map(str::to_string).collect());
-        run_arguments(&template)?;
+        split_run_command(&template)?;
         Some(Alias {
             name: name.to_string(),
             template,
@@ -253,7 +263,7 @@ impl Alias {
             })
             .chain(extra_arguments.cloned())
             .collect();
-        parse_run_arguments(run_arguments(&words).unwrap_or_default(), folder)
+        parse_run_command(&words, folder).unwrap_or_default()
     }
 }
 
@@ -306,6 +316,7 @@ mod tests {
             prompt: prompt.to_string(),
             then: words(then),
             timing,
+            ..Expansion::default()
         }
     }
 
@@ -331,9 +342,12 @@ mod tests {
                 expansion("fix it", &["- check it"], Some(at)),
             ),
             (
-                "-C /work run x --at=reset",
-                &[],
-                expansion("x", &[], Some(AliasTiming::Reset)),
+                "-C /work -C={1} run x --at=reset",
+                &["app"],
+                Expansion {
+                    directory: Some("app".to_string()),
+                    ..expansion("x", &[], Some(AliasTiming::Reset))
+                },
             ),
             ("run x --after gol1", &[], expansion("x", &[], Some(after))),
             (

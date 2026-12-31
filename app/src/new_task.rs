@@ -225,11 +225,8 @@ impl NewTask {
     fn fields(&self) -> Vec<Field> {
         let steps = (0..self.steps.len()).map(Field::Step);
         let timing = (self.locked_timing().is_none()).then_some(Field::Timing);
-        [Field::Folder]
-            .into_iter()
-            .chain(steps)
-            .chain(timing)
-            .collect()
+        let folder = (!self.is_folder_locked()).then_some(Field::Folder);
+        (folder.into_iter()).chain(steps).chain(timing).collect()
     }
 
     pub fn move_field(&mut self, delta: isize) {
@@ -369,6 +366,23 @@ impl NewTask {
         self.expansion()?.timing
     }
 
+    /// Whether the alias sets the whole folder path, so picking another changes nothing.
+    pub fn is_folder_locked(&self) -> bool {
+        let directory = self.expansion().and_then(|expansion| expansion.directory);
+        directory.is_some_and(|directory| Path::new(&directory).is_absolute())
+    }
+
+    /// The folder the task runs in: the picked one, or where the alias's `-C` leads from it.
+    pub fn effective_folder(&self) -> Option<String> {
+        let folder = self.folder.clone()?;
+        let Some(directory) = self.expansion().and_then(|expansion| expansion.directory) else {
+            return Some(folder);
+        };
+        let path = Path::new(&folder).join(directory);
+        let path = path.canonicalize().unwrap_or(path);
+        Some(path.to_string_lossy().into_owned())
+    }
+
     // ---- queuing ----------------------------------------------------------------------------
 
     /// The golem run for this task in `folder`, or why it can't be made.
@@ -425,7 +439,8 @@ mod tests {
     use crate::ledger::Task;
 
     const ALIASES: &str = "[aliases]\nimpl = 'run \"/impl {1}\" --then /review'\n\
-        impl-now = 'run \"/impl {1}\" --now'\n";
+        impl-now = 'run \"/impl {1}\" --now'\n\
+        fixed = '-C /missing/work run x'\nnested = '-C {1} run --file notes.md'\n";
 
     fn new_task(steps: &[&str]) -> NewTask {
         let mut new_task = NewTask::new(1, alias::parse_config(ALIASES));
@@ -519,6 +534,33 @@ mod tests {
         assert!(new_task.unpick_alias());
         assert_eq!(new_task.steps[0].text, "impl 12");
         assert!(new_task.expansion().is_none());
+    }
+
+    #[test]
+    fn alias_directory_replaces_the_picked_folder_until_the_alias_is_unpicked() {
+        let root = std::env::temp_dir().join(format!("golem-app-alias-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("app")).unwrap();
+        let root = root.canonicalize().unwrap();
+        std::fs::write(root.join("app/notes.md"), "from app").unwrap();
+        let picked = root.display().to_string();
+        let nested = root.join("app").display().to_string();
+        for (text, folder, is_locked, prompt) in [
+            ("fixed", "/missing/work", true, "x"),
+            ("nested app", &nested, false, "from app"),
+            ("nested app/..", &picked, false, "notes.md"),
+            ("impl 1", &picked, false, "/impl 1"),
+        ] {
+            let mut new_task = new_task(&[text]);
+            new_task.pick_folder(picked.clone());
+            pick_alias(&mut new_task, text.split(' ').next().unwrap());
+            assert_eq!(new_task.effective_folder().as_deref(), Some(folder));
+            assert_eq!(new_task.fields().contains(&Field::Folder), !is_locked);
+            assert_eq!(new_task.expansion().unwrap().prompt, prompt);
+            new_task.steps[0].caret = new_task.steps[0].text.len();
+            assert!(new_task.unpick_alias());
+            assert_eq!(new_task.effective_folder().as_ref(), Some(&picked));
+        }
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
