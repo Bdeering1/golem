@@ -41,7 +41,7 @@ golem calls each queued session a task. Tasks run unattended, so golem turns off
 
 ```bash
 # Start a task
-golem run "Fix the login redirect" --label fix-login --now
+golem run "Fix the login redirect" --label fix-login
 
 # Track tasks on a live TUI board
 golem board
@@ -62,7 +62,7 @@ golem pickup fix-login
 | `golem show` | Prints a task's final result |
 | `golem pickup` | Opens a task's session |
 | `golem prune` | Deletes cancelled tasks and done chains |
-| `golem account` | Adds, lists, and removes Claude accounts |
+| `golem account` | Manages Claude accounts, including their logins and config directories |
 
 Run `golem --help` for the full list of commands.
 
@@ -71,6 +71,9 @@ Run `golem --help` for the full list of commands.
 ```bash
 # Run in Codex at 9pm
 golem run "Fix the signup redirect" --backend codex --at 9pm
+
+# Run at the next usage reset
+golem run "Update the API docs" --at reset
 
 # Run a Codex task as a T3 Code thread (--provider defaults to claude)
 golem run "Fix the logout redirect"
@@ -101,7 +104,7 @@ max_running_tasks = 4 # Tasks that run at once; the default is one per 4 GiB of 
 
 # Shell aliases with template args
 [aliases]
-review = 'run "Review PR {1} and fix what you find" --label review-{1} --now'
+review = 'run "Review PR {1} and fix what you find" --label review-{1}'
 
 # Env variables to set for every task
 [env]

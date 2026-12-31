@@ -84,7 +84,7 @@ def test_registered_backend_runs_through_task_lifecycle(
     assert cli.main(["show", support.PARENT_ID]) == 0
     assert STUB_RESULT in capsys.readouterr().out
 
-    assert cli.main(["retry", support.CHILD_ID]) == 0
+    assert cli.main(["retry", support.CHILD_ID, "--at", "reset"]) == 0
     child = support.read_task(ledger_path, support.CHILD_ID)
     assert datetime.fromisoformat(child["due_at"]) == support.RESET_TIME
 

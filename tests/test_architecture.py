@@ -1,10 +1,14 @@
 import ast
 import graphlib
+import re
 from pathlib import Path
 
 import pytest
 
+from golem import cli
+
 PACKAGE_ROOT = Path(__file__).parent.parent / "golem"
+ALIAS_MODULE_PATH = PACKAGE_ROOT.parent / "app" / "src" / "alias.rs"
 CAST_COUNTS = {
     "golem.accounts": 4,
     "golem.backends.claude": 10,
@@ -14,7 +18,6 @@ CAST_COUNTS = {
     "golem.cli": 4,
     "golem.clients.codex_app": 1,
     "golem.delete": 2,
-    "golem.gates": 2,
     "golem.ledger": 6,
     "golem.t3_code": 22,
     "golem.task_ids": 1,
@@ -113,3 +116,24 @@ def test_cast_count_only_falls():
         "ledger.json_object, then check each field with isinstance instead of raising CAST_COUNTS."
     )
     assert counts == CAST_COUNTS, "cast() calls were removed: lower CAST_COUNTS to match"
+
+
+def app_constant_names(constant_name: str) -> set[str]:
+    source = ALIAS_MODULE_PATH.read_text(encoding="utf-8")
+    constant = re.search(rf"const {constant_name}: .*? = \[(.*?)\];", source, re.DOTALL)
+    assert constant is not None
+    return set(re.findall(r'"(.*?)"', constant[1]))
+
+
+def test_app_knows_the_commands_and_options_aliases_can_use():
+    _, commands = cli.build_parser()
+    public_commands = {name for name in commands if not name.startswith("_")}
+    value_options = {
+        option
+        for action in commands["run"]._actions
+        if action.nargs is None
+        for option in action.option_strings
+    }
+
+    assert app_constant_names("BUILT_IN_COMMANDS") == public_commands
+    assert app_constant_names("VALUE_OPTIONS") == value_options

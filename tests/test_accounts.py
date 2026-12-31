@@ -1,3 +1,6 @@
+import os
+import shutil
+
 import pytest
 
 from golem import accounts, cli, executor, ledger, t3_code
@@ -95,6 +98,78 @@ def test_list_shows_default_and_extra_accounts(add_account, capsys):
     ]
 
 
+def test_dir_prints_prepared_extra_account_directory(add_account, claude_config_directory, capsys):
+    add_account()
+    (claude_config_directory / "skills").mkdir()
+    capsys.readouterr()
+
+    assert cli.main(["account", "dir", "work"]) == 0
+
+    shadow_directory = accounts.account_directory(1)
+    assert capsys.readouterr().out == f"{shadow_directory}\n"
+    assert (shadow_directory / "skills").is_symlink()
+
+
+def test_dir_of_default_account_prints_only_custom_directory(
+    claude_config_directory, capsys, monkeypatch
+):
+    assert cli.main(["account", "dir", "0"]) == 0
+    assert not capsys.readouterr().out
+
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", "/custom/claude")
+
+    assert cli.main(["account", "dir", "0"]) == 0
+    assert capsys.readouterr().out == "/custom/claude\n"
+
+
+def test_empty_config_directory_is_removed_from_default_environment():
+    assert accounts.account_environment({"CLAUDE_CONFIG_DIR": ""}, None) == {}
+
+
+def test_login_signs_extra_account_back_in(add_account):
+    add_account()
+    credentials_path = accounts.account_directory(1) / support.CREDENTIALS
+    credentials_path.unlink()
+
+    assert cli.main(["account", "login", support.WORK_EMAIL]) == 0
+
+    assert support.WORK_EMAIL in credentials_path.read_text(encoding="utf-8")
+
+
+def test_login_logs_out_different_login_on_extra_account(add_account):
+    add_account()
+    add_account(support.WORK_EMAIL, "org-other", "Other")
+
+    with pytest.raises(SystemExit) as error:
+        cli.main(["account", "login", "1"])
+
+    assert f"{support.WORK_EMAIL} (Other)" in str(error.value)
+    assert f"{support.WORK_EMAIL} (Work)" in str(error.value)
+    assert not (accounts.account_directory(1) / support.CREDENTIALS).exists()
+
+
+def test_login_failure_on_extra_account_keeps_existing_login(add_account, monkeypatch):
+    add_account()
+    monkeypatch.setenv("GOLEM_CLAUDE_LOGIN_EXIT", "1")
+
+    with pytest.raises(SystemExit, match="login failed"):
+        cli.main(["account", "login", "1"])
+
+    assert (accounts.account_directory(1) / support.CREDENTIALS).exists()
+
+
+def test_email_selects_extra_account_when_default_login_is_the_same(add_account):
+    add_account()
+    assert cli.main(["account", "login", "0"]) == 0
+
+    default_account = accounts.logged_in_default_account(os.environ.copy())
+    assert default_account is not None
+    assert default_account["email"] == support.WORK_EMAIL
+    assert accounts.task_account_number(support.WORK_EMAIL) == 1
+    assert accounts.task_account_number("work") == 1
+    assert accounts.task_account_number("0") is None
+
+
 def test_remove_logs_out_and_deletes_account(add_account, fake_commands):
     add_account()
 
@@ -176,6 +251,89 @@ def test_start_links_new_entries_and_keeps_private_entries(
     )
 
 
+def sync_account_links():
+    return accounts.account_environment(os.environ.copy(), 1)
+
+
+def test_sync_removes_links_to_private_entries(add_account, claude_config_directory):
+    add_account()
+    shadow_directory = accounts.account_directory(1)
+    (claude_config_directory / "policy-limits.json.lock").write_text("", encoding="utf-8")
+    (shadow_directory / "remote-settings.json").symlink_to(
+        claude_config_directory / "settings.json"
+    )
+
+    sync_account_links()
+
+    assert not (shadow_directory / "policy-limits.json.lock").exists(follow_symlinks=False)
+    assert not (shadow_directory / "remote-settings.json").exists(follow_symlinks=False)
+
+
+@pytest.mark.parametrize("is_existing_link", [False, True], ids=["new-link", "existing-link"])
+def test_sync_recreates_removed_folder(add_account, claude_config_directory, is_existing_link):
+    add_account()
+    shadow_path = accounts.account_directory(1) / "skills"
+    (claude_config_directory / "skills").mkdir()
+    if is_existing_link:
+        shadow_path.symlink_to(claude_config_directory / "skills")
+    sync_account_links()
+    shutil.rmtree(claude_config_directory / "skills")
+
+    sync_account_links()
+
+    assert shadow_path.is_dir()
+
+
+def test_sync_moves_account_only_entry_to_default_directory(add_account, claude_config_directory):
+    add_account()
+    shadow_path = accounts.account_directory(1) / "projects"
+    (shadow_path / "session").mkdir(parents=True)
+
+    sync_account_links()
+
+    assert shadow_path.is_symlink()
+    assert (claude_config_directory / "projects" / "session").is_dir()
+
+
+def test_sync_merges_folder_in_both_directories_keeping_default_copies(
+    add_account, claude_config_directory
+):
+    add_account()
+    shadow_path = accounts.account_directory(1) / "projects"
+    (shadow_path / "repo").mkdir(parents=True)
+    (shadow_path / "repo" / "account-session.jsonl").write_text("account", encoding="utf-8")
+    (shadow_path / "repo" / "MEMORY.md").write_text("account", encoding="utf-8")
+    (claude_config_directory / "projects" / "repo").mkdir(parents=True)
+    (claude_config_directory / "projects" / "repo" / "MEMORY.md").write_text(
+        "default", encoding="utf-8"
+    )
+
+    sync_account_links()
+
+    merged_folder = claude_config_directory / "projects" / "repo"
+    assert shadow_path.is_symlink()
+    assert (merged_folder / "account-session.jsonl").read_text(encoding="utf-8") == "account"
+    assert (merged_folder / "MEMORY.md").read_text(encoding="utf-8") == "default"
+
+
+def test_task_fails_on_entry_in_both_directories_but_remove_works(
+    add_account, claude_config_directory, ledger_path
+):
+    add_account()
+    shadow_path = accounts.account_directory(1) / "settings.json"
+    shadow_path.unlink()
+    shadow_path.write_text("{}", encoding="utf-8")
+    support.write_task(ledger_path, ledger.STATUS_RUNNING, account=1)
+
+    executor.execute_task(support.TASK_ID, support.read_task(ledger_path), ())
+
+    task = support.read_task(ledger_path)
+    assert task["status"] == ledger.STATUS_FAILED
+    assert str(shadow_path) in task["result"]
+    assert str(claude_config_directory / "settings.json") in task["result"]
+    assert cli.main(["account", "remove", support.WORK_EMAIL]) == 0
+
+
 @pytest.mark.parametrize(
     ("account_arguments", "expected_environment"),
     [
@@ -220,7 +378,7 @@ def test_gate_runs_on_task_account(installed_launch_agent, add_account, ledger_p
 
 
 def schedule_account_run(ledger_path) -> None:
-    assert cli.main(["run", support.PROMPT, "--account", support.WORK_EMAIL]) == 0
+    assert cli.main(["run", support.PROMPT, "--at", "reset", "--account", support.WORK_EMAIL]) == 0
 
 
 def pause_usage_limited_account_task(ledger_path) -> None:
@@ -230,7 +388,7 @@ def pause_usage_limited_account_task(ledger_path) -> None:
 
 def retry_account_task(ledger_path) -> None:
     support.write_task(ledger_path, ledger.STATUS_FAILED, account=1)
-    assert cli.main(["retry", support.TASK_ID]) == 0
+    assert cli.main(["retry", support.TASK_ID, "--at", "reset"]) == 0
 
 
 def schedule_t3_account_run(ledger_path) -> None:
@@ -239,6 +397,8 @@ def schedule_t3_account_run(ledger_path) -> None:
         support.PROMPT,
         "--backend",
         "t3",
+        "--at",
+        "reset",
         "--account",
         support.WORK_EMAIL,
     ]
@@ -247,7 +407,7 @@ def schedule_t3_account_run(ledger_path) -> None:
 
 def retry_t3_account_task(ledger_path) -> None:
     support.write_task(ledger_path, ledger.STATUS_FAILED, backend=ledger.BACKEND_T3, account=1)
-    assert cli.main(["retry", support.TASK_ID]) == 0
+    assert cli.main(["retry", support.TASK_ID, "--at", "reset"]) == 0
 
 
 @pytest.mark.parametrize(

@@ -1,3 +1,5 @@
+mod new_task_sheet;
+
 use std::collections::{HashMap, HashSet};
 use std::f32::consts::FRAC_PI_2;
 use std::ops::Range;
@@ -26,8 +28,10 @@ use crate::board::{
 use crate::golem_cli::{self, Golem};
 use crate::ledger::{self, Status};
 use crate::macos;
+use crate::new_task::{FolderTimes, wrapped_index};
 use crate::theme::{self, MONO_FONT, Theme};
 use crate::zoom::{self, px};
+use new_task_sheet::{NEW_TASK_PANEL_HEIGHT, NewTaskSheet};
 
 const DEFAULT_REM_SIZE: f32 = 16.0;
 const PANEL_WIDTH: f64 = 440.0;
@@ -42,7 +46,7 @@ const CARD_GAP: f32 = 2.0;
 /// The footer and the details action bar share a height so their top edges line up.
 const BOTTOM_BAR_HEIGHT: f32 = 37.0;
 /// The shortcuts sheet with the top inset above it and 12 pt below.
-const HELP_PANEL_HEIGHT: f64 = 492.0;
+const HELP_PANEL_HEIGHT: f64 = 532.0;
 const SMALL_SHEET_MAX_WIDTH: f32 = 440.0;
 const LOAD_ERROR_TITLE: &str = "Can't read the ledger";
 const ERROR_TEXT_MAX_HEIGHT: f32 = 220.0;
@@ -119,6 +123,8 @@ const KEY_ENTER: &str = "enter";
 const KEY_DOWN: &str = "down";
 const KEY_UP: &str = "up";
 const KEY_BACKSPACE: &str = "backspace";
+/// Inserts text that may span lines.
+const KEY_INSERT: &str = "insert";
 const TAB_COLUMNS: [Column; 3] = [Column::Queued, Column::Running, Column::Review];
 const ATTENTION_ORDER: [Column; 4] = [
     Column::Review,
@@ -126,6 +132,12 @@ const ATTENTION_ORDER: [Column; 4] = [
     Column::Queued,
     Column::Done,
 ];
+
+/// What a click on the menu bar icon or a global hotkey asks the panel to do.
+pub enum PanelRequest {
+    Toggle,
+    NewTask,
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Input {
@@ -136,6 +148,7 @@ enum Input {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Command {
     Task(Action),
+    NewTask,
     NextAttention,
     ToggleDone,
     ToggleDetails,
@@ -256,6 +269,12 @@ pub struct BoardView {
     pending: Option<Pending>,
     is_showing_help: bool,
     palette: Option<Palette>,
+    new_task: Option<NewTaskSheet>,
+    new_task_count: u64,
+    /// T3 Code's project folders as last fetched, listed until the next fetch finishes.
+    t3_folder_times: FolderTimes,
+    /// The chain the new task prompt just queued, whose first move until then shows no toast.
+    just_queued: Option<(String, Instant)>,
     toast: Option<Toast>,
     toast_count: u64,
     busy_actions: HashMap<String, Action>,
@@ -322,6 +341,13 @@ fn kbd(text: &str, theme: &Theme) -> Div {
         .child(text.to_string())
 }
 
+/// A keycap on an accent-filled row or button.
+fn filled_kbd(text: &str, theme: &Theme) -> Div {
+    kbd(text, theme)
+        .bg(gpui::rgba(FILLED_KEYCAP_BACKGROUND))
+        .text_color(theme.on_accent)
+}
+
 fn icon(path: &'static str, size: f32, color: Hsla) -> gpui::Svg {
     svg()
         .path(path)
@@ -352,7 +378,7 @@ impl BoardView {
     pub fn new(
         window: &mut Window,
         cx: &mut Context<Self>,
-        toggle_receiver: UnboundedReceiver<()>,
+        request_receiver: UnboundedReceiver<PanelRequest>,
         hotkey_manager: Option<global_hotkey::GlobalHotKeyManager>,
     ) -> Self {
         zoom::load();
@@ -368,9 +394,17 @@ impl BoardView {
         ];
         let tasks = vec![
             cx.spawn_in(window, async move |this, cx| {
-                let mut toggle_receiver = toggle_receiver;
-                while toggle_receiver.next().await.is_some() {
-                    let _ = this.update_in(cx, |this, window, cx| this.toggle(window, cx));
+                let mut request_receiver = request_receiver;
+                while let Some(request) = request_receiver.next().await {
+                    let _ = this.update_in(cx, |this, window, cx| match request {
+                        PanelRequest::Toggle => this.toggle(window, cx),
+                        PanelRequest::NewTask => {
+                            if !this.is_visible() {
+                                this.show(window, cx);
+                            }
+                            this.open_new_task(cx);
+                        }
+                    });
                 }
             }),
             cx.spawn(async move |this, cx| {
@@ -453,6 +487,10 @@ impl BoardView {
             pending: None,
             is_showing_help: false,
             palette: None,
+            new_task: None,
+            new_task_count: 0,
+            t3_folder_times: FolderTimes::new(),
+            just_queued: None,
             toast: None,
             toast_count: 0,
             busy_actions: HashMap::new(),
@@ -571,6 +609,11 @@ impl BoardView {
             self.tab = row.column;
             self.selected_roots.insert(row.column, row.root_id.clone());
             self.reveal_selected();
+            let is_just_queued = (self.just_queued.take())
+                .is_some_and(|(root_id, until)| root_id == row.root_id && Instant::now() < until);
+            if is_just_queued {
+                return;
+            }
             let name = board::task_display_name(&self.snapshot.tasks, &row.task_id);
             self.show_toast(
                 format!(
@@ -759,6 +802,8 @@ impl BoardView {
         let list_height = (longest as f64 * CARD_PITCH).max(EMPTY_LIST_HEIGHT);
         let minimum_height = if self.is_showing_help {
             HELP_PANEL_HEIGHT
+        } else if self.new_task.is_some() {
+            NEW_TASK_PANEL_HEIGHT
         } else if self.palette.is_some() {
             self.palette_panel_height()
         } else {
@@ -806,6 +851,10 @@ impl BoardView {
         {
             return;
         }
+        self.show(window, cx);
+    }
+
+    fn show(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // A glance after a break should land on what needs you, not a filter typed long ago.
         let is_after_break = self
             .hidden_at
@@ -814,6 +863,7 @@ impl BoardView {
             self.query.clear();
         }
         self.reload(cx);
+        self.refresh_new_task_sources(cx);
         let is_selection_idle = !self.selected_row().is_some_and(|row| self.needs_you(row));
         if is_after_break && is_selection_idle && self.needing_count() > 0 {
             self.next_attention(cx);
@@ -834,6 +884,9 @@ impl BoardView {
         self.pending = None;
         self.is_showing_help = false;
         self.palette = None;
+        // An unfinished new task waits for the panel to reopen.
+        self.new_task
+            .take_if(|sheet| sheet.task.is_blank() && !sheet.task.is_choosing_folder);
         self.input = Input::None;
         self.is_following = false;
         if let Some(panel) = &self.panel {
@@ -973,6 +1026,10 @@ impl BoardView {
 
     /// ⌃N/⌃P move the palette or list selection without leaving the text being typed.
     fn move_while_typing(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.new_task.is_some() && self.error_detail.is_none() {
+            self.move_in_new_task(delta);
+            return;
+        }
         if self.palette.is_some() {
             let key = if delta > 0 { KEY_DOWN } else { KEY_UP };
             self.handle_palette_key(key, "", window, cx);
@@ -1012,9 +1069,8 @@ impl BoardView {
 
     fn move_tab(&mut self, delta: isize, cx: &mut Context<Self>) {
         let tabs = self.tabs();
-        let index = tabs.iter().position(|tab| *tab == self.tab).unwrap_or(0) as isize;
-        let next = (index + delta).rem_euclid(tabs.len() as isize) as usize;
-        self.set_tab(tabs[next], cx);
+        let index = tabs.iter().position(|tab| *tab == self.tab).unwrap_or(0);
+        self.set_tab(tabs[wrapped_index(index, delta, tabs.len())], cx);
     }
 
     fn set_expanded(&mut self, is_expanded: bool, cx: &mut Context<Self>) {
@@ -1212,9 +1268,21 @@ impl BoardView {
         format!("{LOAD_ERROR_TITLE} \u{b7} last read {age} ago")
     }
 
-    /// While the filter is edited, letter keys type, so bare-letter keycaps hide.
+    /// While the filter or a new task is edited, letter keys type, so bare-letter keycaps hide.
     fn is_typing(&self) -> bool {
-        self.input == Input::Filter
+        self.input == Input::Filter || self.new_task.is_some()
+    }
+
+    /// Whether keys edit the text `active_input` returns.
+    fn is_editing_text(&self) -> bool {
+        match &self.new_task {
+            Some(sheet) => {
+                self.error_detail.is_none()
+                    && !sheet.task.is_queuing
+                    && sheet.task.input().is_some()
+            }
+            None => self.palette.is_some() || self.input == Input::Filter,
+        }
     }
 
     /// Whether a task's card is inside the list's visible area, as of the last layout.
@@ -1233,7 +1301,10 @@ impl BoardView {
 
     /// Whether a sheet covers the board, so board keys and navigation must not reach it.
     fn is_sheet_open(&self) -> bool {
-        self.pending.is_some() || self.is_showing_help || self.error_detail.is_some()
+        self.pending.is_some()
+            || self.is_showing_help
+            || self.error_detail.is_some()
+            || self.new_task.is_some()
     }
 
     // ---- actions ----------------------------------------------------------------------------
@@ -1416,6 +1487,13 @@ impl BoardView {
         let Some(row) = self.row_for_task(task_id) else {
             return;
         };
+        let row = row.clone();
+        self.select_row(&row, cx);
+        self.set_expanded(true, cx);
+    }
+
+    /// Selects a task's card, switching to its group and clearing a filter that hides it.
+    fn select_row(&mut self, row: &Row, cx: &mut Context<Self>) {
         let (column, root_id) = (row.column, row.root_id.clone());
         if column == Column::Done {
             self.is_showing_done = true;
@@ -1429,7 +1507,6 @@ impl BoardView {
         }
         self.tab = column;
         self.select(root_id, cx);
-        self.set_expanded(true, cx);
     }
 
     fn perform(&mut self, action: Action, row: &Row, cx: &mut Context<Self>) {
@@ -1710,6 +1787,7 @@ impl BoardView {
         }
         let has_closable = !board::closable_task_ids(&self.snapshot).is_empty();
         let board_items = [
+            Some((Command::NewTask, "New task".to_string(), "\u{2318}N")),
             Some((Command::NextAttention, "Next needing you".to_string(), "N")),
             has_closable.then(|| {
                 (
@@ -1760,6 +1838,7 @@ impl BoardView {
         self.set_palette(None, cx);
         match command {
             Command::Task(action) => self.request(action, cx),
+            Command::NewTask => self.open_new_task(cx),
             Command::NextAttention => self.next_attention(cx),
             Command::ToggleDone => self.toggle_done(cx),
             Command::ToggleDetails => self.set_expanded(!self.is_expanded, cx),
@@ -1810,9 +1889,19 @@ impl BoardView {
         if event.is_held && key == KEY_ENTER {
             return;
         }
+        self.reveal_new_task_focus();
         if modifiers.platform {
             match key {
-                "k" if self.pending.is_none() && self.error_detail.is_none() => {
+                "n" if self.pending.is_none() && self.error_detail.is_none() => {
+                    self.open_new_task(cx);
+                }
+                KEY_ENTER if self.new_task.is_some() && self.error_detail.is_none() => {
+                    self.add_new_task_step(cx);
+                }
+                "k" if self.pending.is_none()
+                    && self.error_detail.is_none()
+                    && self.new_task.is_none() =>
+                {
                     let palette = if self.palette.is_some() {
                         None
                     } else {
@@ -1837,12 +1926,12 @@ impl BoardView {
                 "0" => self.zoom(0, cx),
                 "v" => self.paste(cx),
                 KEY_BACKSPACE => self.clear_input(),
-                "left" | "right" if self.palette.is_some() || self.input == Input::Filter => {
+                "left" | "right" if self.is_editing_text() => {
                     let edge = if key == "left" { "home" } else { "end" };
                     let selecting = if modifiers.shift { "select-" } else { "" };
                     self.edit_active_input(&format!("{selecting}{edge}"), "");
                 }
-                "a" if self.palette.is_some() || self.input == Input::Filter => {
+                "a" if self.is_editing_text() => {
                     self.edit_active_input("end", "");
                     let (text, _, anchor) = self.active_input_mut();
                     *anchor = Some(text.len());
@@ -1872,12 +1961,17 @@ impl BoardView {
             cx.notify();
             return;
         }
+        if key == KEY_BACKSPACE
+            && !event.is_held
+            && self.is_editing_text()
+            && (self.new_task.as_mut()).is_some_and(|sheet| sheet.task.unpick_alias())
+        {
+            cx.notify();
+            return;
+        }
         // ⌥ moves and deletes by word and ⇧ extends the selection while typing.
         let is_typing_key = matches!(key, "left" | "right" | "home" | "end" | KEY_BACKSPACE);
-        if (self.palette.is_some() || self.input == Input::Filter)
-            && (modifiers.alt || modifiers.shift)
-            && is_typing_key
-        {
+        if self.is_editing_text() && (modifiers.alt || modifiers.shift) && is_typing_key {
             let word = if modifiers.alt { "word-" } else { "" };
             let selecting = if modifiers.shift { "select-" } else { "" };
             self.edit_active_input(&format!("{selecting}{word}{key}"), "");
@@ -1896,7 +1990,9 @@ impl BoardView {
                 (false, _) => String::new(),
             }
         });
-        if self.palette.is_some() {
+        if self.new_task.is_some() && self.error_detail.is_none() {
+            self.handle_new_task_key(event, &typed, window, cx);
+        } else if self.palette.is_some() {
             self.handle_palette_key(key, &typed, window, cx);
         } else if let Some(action) = self.pending.as_ref().map(|pending| pending.action) {
             // Return opens and closes details all day, so it never confirms losing work. Every
@@ -1956,8 +2052,8 @@ impl BoardView {
         match key {
             KEY_ESCAPE => self.set_palette(None, cx),
             KEY_DOWN | KEY_UP if !items.is_empty() => {
-                let step = if key == KEY_DOWN { 1 } else { items.len() - 1 };
-                palette.index = (palette.index + step) % items.len();
+                let delta = if key == KEY_DOWN { 1 } else { -1 };
+                palette.index = wrapped_index(palette.index, delta, items.len());
                 self.palette_scroll
                     .scroll_to_item(palette_child_index(&items, palette.index));
             }
@@ -2007,17 +2103,20 @@ impl BoardView {
     }
 
     fn clear_input(&mut self) {
-        match self.palette.as_mut() {
-            Some(palette) => palette.query.clear(),
-            None if self.input == Input::Filter => self.query.clear(),
-            None => return,
+        if !self.is_editing_text() {
+            return;
         }
+        self.active_input_mut().0.clear();
         self.after_query_change();
     }
 
     /// The palette selects and reveals its first match; the filter shows a group with matches
     /// and scrolls its selection into view, so keys never act on a card offscreen.
     fn after_query_change(&mut self) {
+        if self.new_task.is_some() {
+            self.after_new_task_edit();
+            return;
+        }
         let Some(palette) = self.palette.as_mut() else {
             self.show_matching_tab();
             self.reveal_selected();
@@ -2027,16 +2126,26 @@ impl BoardView {
         self.palette_scroll.scroll_to_item(0);
     }
 
-    /// The active input's text, caret and selection anchor: the palette's search or else the
-    /// filter.
+    /// The active input's text, caret and selection anchor: the new task's focused field, the
+    /// palette's search or else the filter.
     fn active_input(&self) -> (&str, usize, Option<usize>) {
+        if let Some(sheet) = &self.new_task {
+            let input = sheet.task.input();
+            return input.map_or(("", 0, None), |input| {
+                (&input.text, input.caret, input.anchor)
+            });
+        }
         match &self.palette {
             Some(palette) => (&palette.query, palette.caret, palette.anchor),
             None => (&self.query, self.query_caret, self.query_anchor),
         }
     }
 
+    /// Callers check `is_editing_text` first, as a new task's focused field may have no text.
     fn active_input_mut(&mut self) -> (&mut String, &mut usize, &mut Option<usize>) {
+        if let Some(input) = (self.new_task.as_mut()).and_then(|sheet| sheet.task.input_mut()) {
+            return (&mut input.text, &mut input.caret, &mut input.anchor);
+        }
         match self.palette.as_mut() {
             Some(palette) => (&mut palette.query, &mut palette.caret, &mut palette.anchor),
             None => (
@@ -2048,6 +2157,9 @@ impl BoardView {
     }
 
     fn edit_active_input(&mut self, key: &str, typed: &str) -> bool {
+        if self.new_task.is_some() && !self.is_editing_text() {
+            return false;
+        }
         let (text, caret, anchor) = self.active_input_mut();
         let before = text.clone();
         let is_handled = edit_input(text, caret, anchor, key, typed);
@@ -2067,6 +2179,10 @@ impl BoardView {
         let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
             return;
         };
+        if self.new_task.is_some() {
+            self.paste_into_new_task(&text);
+            return;
+        }
         let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
         if self.palette.is_none() && self.is_sheet_open() {
             return;
@@ -2360,7 +2476,8 @@ fn edit_input(
         return true;
     }
     let is_deleting = matches!(key, KEY_BACKSPACE | "delete" | "word-backspace");
-    if !is_deleting && !is_printable(typed) {
+    let is_inserting = key == KEY_INSERT && !typed.is_empty();
+    if !is_deleting && !is_inserting && !is_printable(typed) {
         return false;
     }
     *anchor = None;
@@ -4176,10 +4293,13 @@ impl BoardView {
                 FontWeight::MEDIUM
             })
             .child(label)
-            .child(kbd(key, theme).when(is_primary, |this| {
-                this.bg(gpui::rgba(FILLED_KEYCAP_BACKGROUND))
-                    .text_color(theme.on_accent)
-            }))
+            .when(!key.is_empty(), |this| {
+                this.child(if is_primary {
+                    filled_kbd(key, theme)
+                } else {
+                    kbd(key, theme)
+                })
+            })
     }
 
     /// Sheets span the panel less a 12 pt inset, so no header text shows clipped at their sides.
@@ -4497,12 +4617,14 @@ impl BoardView {
             "Board",
             48.,
             &[
+                ("\u{2318}N", "New task"),
                 ("/", "Filter"),
                 ("A", "Show Done"),
                 ("\u{21e7}C", "Close finished"),
                 ("\u{2318}K", "All actions"),
                 ("\u{2318}+ \u{2318}-", "Zoom"),
-                ("\u{2303}\u{2325}G", "Open panel"),
+                ("\u{2303}\u{2325}O", "Open panel"),
+                ("\u{2303}\u{2325}N", "New task anywhere"),
             ],
         );
         let task_keys = section(
@@ -4616,12 +4738,40 @@ impl BoardView {
             .into_any_element()
     }
 
+    /// The active input as the search field at the top of a sheet.
+    fn render_search_row(
+        &self,
+        id: &'static str,
+        placeholder: &'static str,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let text = if self.active_input().0.is_empty() {
+            div()
+                .text_color(theme.text_3)
+                .child(placeholder)
+                .into_any_element()
+        } else {
+            self.editing_text(id, 14., theme, cx).into_any_element()
+        };
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(8.))
+            .h(px(42.))
+            .px(px(12.))
+            .border_b_1()
+            .border_color(theme.line)
+            .text_size(px(14.))
+            .child(icon(theme::ICON_SEARCH, 14., theme.text_2))
+            .child(div().flex_1().min_w_0().child(text))
+            .child(kbd("esc", theme))
+    }
+
     fn render_palette(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let items = self.palette_items();
         let palette = self.palette.as_ref();
-        let query = palette
-            .map(|palette| palette.query.clone())
-            .unwrap_or_default();
         let current = palette.map_or(0, |palette| {
             palette.index.min(items.len().saturating_sub(1))
         });
@@ -4715,15 +4865,6 @@ impl BoardView {
                     .child("No matches"),
             );
         }
-        let search_text: AnyElement = if query.is_empty() {
-            div()
-                .text_color(theme.text_3)
-                .child("Search actions")
-                .into_any_element()
-        } else {
-            self.editing_text("palette-query", 14., theme, cx)
-                .into_any_element()
-        };
         self.scrim(theme)
             .id("palette")
             .occlude()
@@ -4743,20 +4884,7 @@ impl BoardView {
                     .border_1()
                     .border_color(theme.line)
                     .on_click(|_, _, cx| cx.stop_propagation())
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.))
-                            .h(px(42.))
-                            .px(px(12.))
-                            .border_b_1()
-                            .border_color(theme.line)
-                            .text_size(px(14.))
-                            .child(icon(theme::ICON_SEARCH, 14., theme.text_2))
-                            .child(div().flex_1().min_w_0().child(search_text))
-                            .child(kbd("esc", theme)),
-                    )
+                    .child(self.render_search_row("palette-query", "Search actions", theme, cx))
                     .child(list)
                     .when(is_overflowing, |this| {
                         this.child(
@@ -4910,6 +5038,9 @@ impl Render for BoardView {
             .child(body);
         if self.palette.is_some() {
             root = root.child(self.render_palette(&theme, cx));
+        }
+        if let Some(new_task) = self.render_new_task(&theme, cx) {
+            root = root.child(new_task);
         }
         if let Some(pending) = &self.pending {
             root = root.child(self.render_confirm(pending, &theme, cx));

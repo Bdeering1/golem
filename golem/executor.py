@@ -56,8 +56,7 @@ def mark_task_waiting_for_reset(task_id: str, result: str, reset_time: datetime 
             else scheduling.planned_execution_time(
                 registry.task_usage_backend(task),
                 accounts.account_environment(os.environ.copy(), task.get("account")),
-                is_now=False,
-                at_text=None,
+                at_text=scheduling.AT_RESET,
             )
         )
     except SystemExit:
@@ -230,6 +229,8 @@ def execute_task(task_id: str, task: ledger.Task, lock_file_descriptors: tuple[i
     except OSError as error:
         print(f"golem: could not execute task: {error}", file=sys.stderr)
         outcome = common.RunOutcome(127, None, is_usage_limit=False)
+    except SystemExit as error:
+        outcome = common.RunOutcome(1, str(error), is_usage_limit=False)
     if outcome.working_directory is not None and outcome.working_directory != task["cwd"]:
         record_worktree(task_id, outcome.working_directory)
     clear_recorded_worktree_pending(task_id)

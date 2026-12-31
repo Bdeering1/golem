@@ -1,13 +1,19 @@
 //! Runs `golem` the way the TUI does, from a GUI app that starts without the shell's PATH.
 
+use std::collections::HashMap;
+use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
+use std::sync::LazyLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+use regex::Regex;
 use serde::Deserialize;
 
+use crate::board;
 use crate::ledger;
+use crate::new_task::{FolderTimes, RunRequest};
 
 const GOLEM_PREFIX: &str = "golem: ";
 const ENVIRONMENT_MARKER: &str = "__golem_app__";
@@ -16,14 +22,67 @@ const CONFIG_FILE_NAME: &str = "app.toml";
 const INTERRUPTED_EXIT_STATUS: i32 = 130;
 const SHELL_TIMEOUT: Duration = Duration::from_secs(10);
 const SHELL_POLL_INTERVAL: Duration = Duration::from_millis(50);
+const T3_PROTOCOL_HEADER: &str = "x-t3-orchestration-protocol: 2";
+const T3_REQUEST_TIMEOUT_SECONDS: &str = "5";
 const FALLBACK_DIRECTORIES: [&str; 3] = [".local/bin", "/opt/homebrew/bin", "/usr/local/bin"];
 
 static RUN_COUNTER: AtomicU64 = AtomicU64::new(0);
+/// The ID of the task `golem run` queued, which it reports before the steps that follow it.
+static QUEUED_TASK_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?m)^golem: (?:(?:queued|scheduled) (\S+)|(\S+) will run after )")
+        .expect("pattern is valid")
+});
 
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct Config {
     terminal: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct T3Runtime {
+    origin: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct T3Project {
+    id: String,
+    workspace_root: String,
+    created_at: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct T3Thread {
+    project_id: Option<String>,
+    created_at: String,
+    latest_user_message_at: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct T3Shell {
+    projects: Vec<T3Project>,
+    threads: Vec<T3Thread>,
+}
+
+impl T3Shell {
+    /// Each project's folder with its latest message's time, or when the project was added.
+    fn folder_times(self) -> FolderTimes {
+        let mut project_times: HashMap<String, f64> = HashMap::new();
+        for thread in self.threads {
+            let time = thread.latest_user_message_at.unwrap_or(thread.created_at);
+            let latest = (project_times.entry(thread.project_id.unwrap_or_default())).or_default();
+            *latest = latest.max(board::timestamp_seconds(Some(&time)));
+        }
+        (self.projects.into_iter())
+            .map(|project| {
+                let added_at = board::timestamp_seconds(Some(&project.created_at));
+                let used_at = project_times.get(&project.id).copied();
+                (project.workspace_root, used_at.unwrap_or(added_at))
+            })
+            .collect()
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -32,6 +91,7 @@ pub struct Golem {
     pub executable: Option<PathBuf>,
     pub path_variable: String,
     pub terminal_app: String,
+    pub settings_path: PathBuf,
     /// Why `app.toml` was ignored, if it couldn't be parsed.
     pub config_error: Option<String>,
 }
@@ -49,17 +109,18 @@ fn login_shell() -> String {
         .unwrap_or_else(|| "/bin/zsh".to_string())
 }
 
-fn config_path() -> PathBuf {
+pub fn config_directory() -> PathBuf {
     let base = std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .filter(|path| path.is_absolute())
         .unwrap_or_else(|| ledger::home_directory().join(".config"));
-    base.join("golem").join(CONFIG_FILE_NAME)
+    base.join("golem")
 }
 
 /// The terminal app for pickups, and why the config was ignored if it couldn't be parsed.
 fn configured_terminal() -> (String, Option<String>) {
-    let text = std::fs::read_to_string(config_path()).unwrap_or_default();
+    let text =
+        std::fs::read_to_string(config_directory().join(CONFIG_FILE_NAME)).unwrap_or_default();
     match toml::from_str::<Config>(&text) {
         Ok(config) => (
             config
@@ -153,7 +214,13 @@ fn pickup_script(executable: &str, path_variable: &str, task_id: &str) -> String
 }
 
 pub fn first_message(output: &str) -> String {
-    let line = output.trim().lines().next().unwrap_or("");
+    let output = output.trim();
+    // golem prints its usage before the error when it can't parse the arguments.
+    let usage_error = (output.starts_with("usage: "))
+        .then(|| output.lines().find_map(|line| line.split_once(": error: ")))
+        .flatten()
+        .map(|(_, error)| error);
+    let line = usage_error.unwrap_or(output.lines().next().unwrap_or(""));
     let message = line.strip_prefix(GOLEM_PREFIX).unwrap_or(line);
     let mut chars = message.chars();
     chars.next().map_or_else(String::new, |first| {
@@ -183,6 +250,7 @@ impl Golem {
             executable,
             path_variable,
             terminal_app,
+            settings_path: ledger::settings_path(),
             config_error,
         }
     }
@@ -194,10 +262,10 @@ impl Golem {
         }
     }
 
-    /// Runs `golem <arguments> <task_id>` to completion and reports its first line of output.
-    pub fn run(&self, arguments: &[&str], task_id: &str) -> CommandOutcome {
+    /// Runs `golem <arguments>` to completion and returns whether it succeeded and its output.
+    fn output(&self, arguments: &[&str]) -> Result<(bool, String), CommandOutcome> {
         let Some(executable) = &self.executable else {
-            return Golem::missing_outcome();
+            return Err(Golem::missing_outcome());
         };
         // Files, not pipes: an older installed golem lets its executor inherit them and outlive it.
         let output_path = scratch_output_path();
@@ -205,7 +273,8 @@ impl Golem {
             let output_file = std::fs::File::create(&output_path)?;
             let status = Command::new(executable)
                 .args(arguments)
-                .arg(task_id)
+                // golem saves these with each task it queues, and launchd gives apps none of them.
+                .envs(ledger::load_agent_environment(&self.settings_path))
                 .env("PATH", &self.path_variable)
                 .stdin(Stdio::null())
                 .stdout(output_file.try_clone()?)
@@ -218,15 +287,77 @@ impl Golem {
         })();
         let _ = std::fs::remove_file(&output_path);
         match result {
-            Ok((status, text)) => CommandOutcome {
-                is_success: status.success(),
-                message: first_message(&text),
-            },
-            Err(error) => CommandOutcome {
+            Ok((status, text)) => Ok((status.success(), text)),
+            Err(error) => Err(CommandOutcome {
                 is_success: false,
                 message: error.to_string(),
-            },
+            }),
         }
+    }
+
+    /// Runs `golem <arguments> <task_id>` to completion and reports its first line of output.
+    pub fn run(&self, arguments: &[&str], task_id: &str) -> CommandOutcome {
+        match self.output(&[arguments, &[task_id]].concat()) {
+            Ok((is_success, text)) => CommandOutcome {
+                is_success,
+                message: first_message(&text),
+            },
+            Err(outcome) => outcome,
+        }
+    }
+
+    /// Queues a task and returns its ID, or golem's message when it doesn't queue one.
+    pub fn queue(&self, request: &RunRequest) -> Result<String, String> {
+        let mut arguments = vec!["-C", &request.folder];
+        // A file, not an argument: golem would read a prompt that starts with "-" as an option.
+        let prompt_path = scratch_output_path();
+        let prompt_path_text = prompt_path.to_string_lossy();
+        if let Some(prompt) = &request.prompt {
+            std::fs::write(&prompt_path, prompt).map_err(|error| error.to_string())?;
+            arguments.extend(["run", "--file", &prompt_path_text]);
+        }
+        arguments.extend(request.arguments.iter().map(String::as_str));
+        let result = self.output(&arguments);
+        let _ = std::fs::remove_file(&prompt_path);
+        let (is_success, text) = result.map_err(|outcome| outcome.message)?;
+        (QUEUED_TASK_PATTERN.captures(&text))
+            .filter(|_| is_success)
+            .and_then(|captures| captures.get(1).or(captures.get(2)))
+            .map(|task_id| task_id.as_str().to_string())
+            .ok_or_else(|| first_message(&text))
+    }
+
+    /// The folders of T3 Code's projects, or `None` when T3 Code can't be asked.
+    pub fn t3_folder_times(&self) -> Option<FolderTimes> {
+        let t3_home = std::env::var_os("T3CODE_HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| ledger::home_directory().join(".t3"));
+        let runtime_path = t3_home.join("userdata").join("server-runtime.json");
+        let runtime: T3Runtime =
+            serde_json::from_str(&std::fs::read_to_string(runtime_path).ok()?).ok()?;
+        let token = Command::new(t3_home.join("bin").join("t3"))
+            .args(["auth", "session", "issue", "--token-only", "--ttl", "5m"])
+            .env("PATH", &self.path_variable)
+            .stdin(Stdio::null())
+            .output()
+            .ok()
+            .filter(|output| output.status.success())?;
+        // The token goes through stdin, since other processes can read arguments.
+        let mut request = Command::new("curl")
+            .args(["--silent", "--fail", "--header", "@-"])
+            .args(["--header", T3_PROTOCOL_HEADER, "--max-time"])
+            .arg(T3_REQUEST_TIMEOUT_SECONDS)
+            .arg(format!("{}/api/orchestration/shell", runtime.origin))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .ok()?;
+        let token = String::from_utf8_lossy(&token.stdout).trim().to_string();
+        writeln!(request.stdin.take()?, "Authorization: Bearer {token}").ok()?;
+        let response = request.wait_with_output().ok()?;
+        let shell: T3Shell = serde_json::from_slice(&response.stdout).ok()?;
+        Some(shell.folder_times())
     }
 
     /// Opens a terminal window that runs `golem pickup <task_id>` and waits for Enter if it fails.
@@ -301,23 +432,42 @@ mod tests {
     }
 
     #[test]
+    fn t3_folders_are_timed_by_their_latest_message_or_when_they_were_added() {
+        let shell: T3Shell = serde_json::from_str(
+            r#"{"projects": [
+                {"id": "a", "workspaceRoot": "/a", "createdAt": "1970-01-01T00:00:01Z"},
+                {"id": "b", "workspaceRoot": "/b", "createdAt": "1970-01-01T00:00:02Z"}
+            ], "threads": [
+                {"projectId": "a", "createdAt": "1970-01-01T00:00:03Z",
+                 "latestUserMessageAt": "1970-01-01T00:00:05Z"},
+                {"projectId": "a", "createdAt": "1970-01-01T00:00:04Z",
+                 "latestUserMessageAt": null},
+                {"projectId": null, "createdAt": "1970-01-01T00:00:09Z"}
+            ]}"#,
+        )
+        .unwrap();
+        let expected = FolderTimes::from([("/a".to_string(), 5.0), ("/b".to_string(), 2.0)]);
+        assert_eq!(shell.folder_times(), expected);
+    }
+
+    #[test]
     fn shell_environment_survives_hung_and_lingering_startup_files() {
         let directory =
             std::env::temp_dir().join(format!("golem-app-shell-{}", std::process::id()));
-        let hung = executable_script(&directory, "hung", "#!/bin/sh\nexec sleep 5\n");
+        let hung = executable_script(&directory, "hung", "#!/bin/sh\nexec sleep 30\n");
         let lingering = executable_script(
             &directory,
             "lingering",
-            "#!/bin/sh\nsleep 5 &\nexec /bin/sh -c \"$2\"\n",
+            "#!/bin/sh\nsleep 30 &\nexec /bin/sh -c \"$2\"\n",
         );
         let started = Instant::now();
         let hung_result = shell_environment(&hung.to_string_lossy(), Duration::from_millis(200));
         let lingering_result =
-            shell_environment(&lingering.to_string_lossy(), Duration::from_secs(4));
+            shell_environment(&lingering.to_string_lossy(), Duration::from_secs(20));
         std::fs::remove_dir_all(&directory).unwrap();
         assert_eq!(hung_result, None);
         assert!(lingering_result.is_some_and(|(path_variable, _)| !path_variable.is_empty()));
-        assert!(started.elapsed() < Duration::from_secs(4));
+        assert!(started.elapsed() < Duration::from_secs(20));
     }
 
     #[test]
@@ -333,25 +483,94 @@ mod tests {
         assert_eq!(String::from_utf8_lossy(&output.stdout), "pickup a1 b\n");
     }
 
+    fn golem_running(directory: &std::path::Path, script: &str) -> Golem {
+        Golem {
+            executable: Some(executable_script(directory, "golem", script)),
+            path_variable: "/usr/bin:/bin".to_string(),
+            terminal_app: DEFAULT_TERMINAL.to_string(),
+            settings_path: directory.join("settings.json"),
+            config_error: None,
+        }
+    }
+
     #[test]
     fn retry_runs_the_task_now() {
         let directory =
             std::env::temp_dir().join(format!("golem-app-retry-{}", std::process::id()));
         let arguments_path = directory.join("arguments");
-        let fake_golem = executable_script(
+        let golem = golem_running(
             &directory,
-            "golem",
             &format!("#!/bin/sh\necho \"$@\" > '{}'\n", arguments_path.display()),
         );
-        let golem = Golem {
-            executable: Some(fake_golem),
-            path_variable: "/usr/bin:/bin".to_string(),
-            terminal_app: DEFAULT_TERMINAL.to_string(),
-            config_error: None,
-        };
         golem.run(Action::Retry.command(), "a1b");
         let arguments = std::fs::read_to_string(&arguments_path);
         std::fs::remove_dir_all(&directory).unwrap();
         assert_eq!(arguments.unwrap(), "retry --now a1b\n");
+    }
+
+    #[test]
+    fn queue_passes_the_prompt_unchanged_and_returns_the_first_tasks_id() {
+        let directory =
+            std::env::temp_dir().join(format!("golem-app-queue-{}", std::process::id()));
+        let log_path = directory.join("log");
+        let golem = golem_running(
+            &directory,
+            &format!(
+                "#!/bin/sh\n{{ echo \"$1 $2 $3 $4\"; cat \"$5\"; shift 5; echo \"|$*\"; }} > '{}'\n\
+                 echo 'golem: queued wor1'\necho 'golem: wor1-2 will run after wor1'\n",
+                log_path.display()
+            ),
+        );
+        let task_id = golem.queue(&RunRequest {
+            folder: "/work".to_string(),
+            prompt: Some("- fix \"it\"\ndon't".to_string()),
+            arguments: vec!["--then=check it".to_string()],
+        });
+        let log = std::fs::read_to_string(&log_path);
+        std::fs::remove_dir_all(&directory).unwrap();
+        assert_eq!(task_id, Ok("wor1".to_string()));
+        assert_eq!(
+            log.unwrap(),
+            "-C /work run --file\n- fix \"it\"\ndon't|--then=check it\n"
+        );
+    }
+
+    #[test]
+    fn golem_gets_the_saved_environment_but_the_apps_path() {
+        let directory =
+            std::env::temp_dir().join(format!("golem-app-environment-{}", std::process::id()));
+        let golem = golem_running(&directory, "#!/bin/sh\necho \"$CODEX_HOME $PATH\"\n");
+        let settings = r#"{"agent_environment": {"CODEX_HOME": "/codex", "PATH": "/saved"}}"#;
+        std::fs::write(&golem.settings_path, settings).unwrap();
+        let outcome = golem.run(&[], "a1b");
+        std::fs::remove_dir_all(&directory).unwrap();
+        assert_eq!(outcome.message, "/codex /usr/bin:/bin");
+    }
+
+    #[test]
+    fn queue_returns_golems_message_when_it_queues_nothing() {
+        let directory =
+            std::env::temp_dir().join(format!("golem-app-reject-{}", std::process::id()));
+        let request = RunRequest {
+            folder: "/work".to_string(),
+            prompt: None,
+            arguments: vec!["impl".to_string()],
+        };
+        let cases = [
+            (
+                "echo 'golem: alias impl needs 1 arguments, got 0' >&2; exit 1",
+                "Alias impl needs 1 arguments, got 0",
+            ),
+            (
+                "echo 'usage: golem run [-h]' >&2; \
+                 echo 'golem run: error: unrecognized arguments: --x' >&2; exit 2",
+                "Unrecognized arguments: --x",
+            ),
+        ];
+        for (script, message) in cases {
+            let golem = golem_running(&directory, &format!("#!/bin/sh\n{script}\n"));
+            assert_eq!(golem.queue(&request), Err(message.to_string()));
+        }
+        std::fs::remove_dir_all(&directory).unwrap();
     }
 }

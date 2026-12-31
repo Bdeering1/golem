@@ -36,7 +36,7 @@ from golem.backends import claude_hooks, common, registry
 from golem.clients import client_registry
 from golem.worktrees import worktree_cleanup
 
-SCHEDULE_DESCRIPTION = "Run at the next usage reset, or immediately if no usage window is active."
+SCHEDULE_DESCRIPTION = "Starts the task right away unless --at is given."
 ALIAS_PLACEHOLDER_PATTERN = re.compile(r"\{(\d+)\}")
 ENVIRONMENT_NAME_PATTERN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
@@ -147,11 +147,14 @@ def expand_alias(
 
 
 def add_scheduling_arguments(add_argument: Callable[..., argparse.Action]) -> None:
-    add_argument("--now", action="store_true", help="run immediately")
+    add_argument("--now", action="store_true", help="start right away (the default)")
     add_argument(
         "--at",
         metavar="TIME",
-        help='local time, e.g. 9pm or "8:30am tomorrow"; rolls forward if passed',
+        help=(
+            'local time, e.g. 9pm or "8:30am tomorrow"; rolls forward if passed; or "reset" for '
+            "the next usage reset, which starts right away if no usage window is active"
+        ),
     )
 
 
@@ -316,6 +319,21 @@ def add_account_commands(add_parser: Callable[..., argparse.ArgumentParser]) -> 
     remove_account_command = account_commands.add_parser("remove")
     remove_account_command.add_argument("account_value", metavar="EMAIL")
     set_command_handler(remove_account_command, remove_account_from_arguments)
+    account_directory_command = account_commands.add_parser(
+        "dir", description="Print the CLAUDE_CONFIG_DIR value for a Claude account."
+    )
+    account_directory_command.add_argument("account_value", metavar="EMAIL")
+    set_command_handler(
+        account_directory_command,
+        lambda arguments: accounts.print_account_directory(arguments.account_value),
+    )
+    login_account_command = account_commands.add_parser(
+        "login", description="Sign a Claude account back in."
+    )
+    login_account_command.add_argument("account_value", metavar="EMAIL")
+    set_command_handler(
+        login_account_command, lambda arguments: accounts.sign_in_account(arguments.account_value)
+    )
 
 
 def add_app_commands(add_parser: Callable[..., argparse.ArgumentParser]) -> None:
@@ -419,7 +437,7 @@ class VerbatimMetavarFormatter(argparse.HelpFormatter):
 def add_run_command(add_parser: Callable[..., argparse.ArgumentParser]) -> None:
     run_command = add_parser(
         "run",
-        description=SCHEDULE_DESCRIPTION,
+        description="Starts the task right away unless --at or --after is given.",
         formatter_class=VerbatimMetavarFormatter,
     )
     run_command.add_argument(
@@ -553,7 +571,7 @@ def add_retry_command(add_parser: Callable[..., argparse.ArgumentParser]) -> Non
     set_command_handler(
         retry_command,
         lambda arguments: scheduling.retry_task(
-            resolved_task_id_from_arguments(arguments), is_now=arguments.now, at_text=arguments.at
+            resolved_task_id_from_arguments(arguments), at_text=arguments.at
         ),
     )
 
@@ -569,7 +587,7 @@ def add_reschedule_command(add_parser: Callable[..., argparse.ArgumentParser]) -
     set_command_handler(
         reschedule_command,
         lambda arguments: scheduling.reschedule_task(
-            resolved_task_id_from_arguments(arguments), is_now=arguments.now, at_text=arguments.at
+            resolved_task_id_from_arguments(arguments), at_text=arguments.at
         ),
     )
 

@@ -80,7 +80,10 @@ class FakeServer:
             if isinstance(follow_up, Exception):
                 raise follow_up
             return follow_up
-        return self.projections[min(send_count, len(self.projections) - 1)]
+        projection = self.projections[min(send_count, len(self.projections) - 1)]
+        if isinstance(projection, Exception):
+            raise projection
+        return projection
 
     def mark_running(self):
         self.runtime_path.write_text(

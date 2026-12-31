@@ -324,11 +324,16 @@ def save_settings(settings: Settings) -> None:
 
 
 @contextmanager
-def ledger_lock() -> Generator[None]:
-    lock_path = ledger_path().with_suffix(".lock")
+def file_lock(lock_path: Path) -> Generator[None]:
     lock_path.touch(exist_ok=True)
     with lock_path.open("r+", encoding="utf-8") as lock_file:
         fcntl.flock(lock_file, fcntl.LOCK_EX)
+        yield
+
+
+@contextmanager
+def ledger_lock() -> Generator[None]:
+    with file_lock(ledger_path().with_suffix(".lock")):
         yield
 
 
