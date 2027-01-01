@@ -123,6 +123,13 @@ pub fn t3_home() -> PathBuf {
         .unwrap_or_else(|| ledger::home_directory().join(".t3"))
 }
 
+/// Where golem's codex tasks read their config.
+pub fn codex_home() -> PathBuf {
+    ledger::load_agent_environment(&ledger::settings_path())
+        .remove("CODEX_HOME")
+        .map_or_else(|| ledger::home_directory().join(".codex"), PathBuf::from)
+}
+
 /// The terminal app for pickups, and why the config was ignored if it couldn't be parsed.
 fn configured_terminal() -> (String, Option<String>) {
     let text =

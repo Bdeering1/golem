@@ -138,6 +138,7 @@ def create_thread(
 ) -> None:
     arguments = thread_arguments(task["agent_args"])
     driver = t3_code.INSTANCE_IDS[arguments.provider]
+    model = arguments.model or t3_code.default_model(driver)
     t3_code.dispatch_command(
         origin,
         token,
@@ -147,22 +148,12 @@ def create_thread(
             task,
             thread_id,
             t3_code.thread_instance_id(driver, instance),
-            arguments.model or t3_code.default_model(driver),
+            model,
             task_id=task_id,
-            model_options=t3_code.effort_options(driver, arguments.effort),
+            model_options=t3_code.model_options(driver, model, arguments.effort),
         ),
     )
     common.record_session_field(task_id, task["session_id"], "t3_code_thread_id", thread_id)
-
-
-def json_objects(value: object) -> list[ledger.JsonObject]:
-    if not isinstance(value, list):
-        return []
-    return [
-        cast("ledger.JsonObject", item)
-        for item in cast("list[object]", value)
-        if isinstance(item, dict)
-    ]
 
 
 def turn_item_progress(item: ledger.JsonObject) -> str | None:
@@ -173,7 +164,7 @@ def turn_item_progress(item: ledger.JsonObject) -> str | None:
     if item_type == "command_execution":
         return common.tool_call_progress("command", item.get("input"))
     if item_type == "file_change":
-        paths = [change.get("path") for change in json_objects(item.get("changes"))]
+        paths = [change.get("path") for change in t3_code.json_objects(item.get("changes"))]
         changed_paths = " ".join(path for path in paths if isinstance(path, str))
         return common.tool_call_progress("file_change", changed_paths or item.get("fileName"))
     if item_type == "web_search":
@@ -194,7 +185,7 @@ def projection_native_session_id(projection: ledger.JsonObject) -> str | None:
     thread = cast("ledger.JsonObject", projection["thread"])
     provider_threads = [
         provider_thread
-        for provider_thread in json_objects(projection.get("providerThreads"))
+        for provider_thread in t3_code.json_objects(projection.get("providerThreads"))
         if isinstance(provider_thread.get("nativeThreadRef"), dict)
     ]
     active_thread = next(
@@ -212,7 +203,7 @@ def projection_native_session_id(projection: ledger.JsonObject) -> str | None:
 
 
 def projection_model(projection: ledger.JsonObject, previous_turn_count: int) -> str | None:
-    turns = json_objects(projection.get("providerTurns"))[previous_turn_count:]
+    turns = t3_code.json_objects(projection.get("providerTurns"))[previous_turn_count:]
     models = [turn.get("model") for turn in turns]
     return next((model for model in reversed(models) if isinstance(model, str)), None)
 
@@ -250,11 +241,13 @@ class ThreadWatcher:
         with suppress(*t3_code.T3_CODE_ERRORS):
             projection = self.projection()
             if ended_by is None:
-                self.previous_turn_count = len(json_objects(projection.get("providerTurns")))
+                self.previous_turn_count = len(
+                    t3_code.json_objects(projection.get("providerTurns"))
+                )
                 latest_run = t3_code.latest_run(projection)
                 ordinal = 0 if latest_run is None else latest_run.get("ordinal")
                 self.previous_run_ordinal = ordinal if isinstance(ordinal, int) else None
-            items = json_objects(projection.get("turnItems"))
+            items = t3_code.json_objects(projection.get("turnItems"))
             self.previous_item_ids = {
                 cast("str", item["id"])
                 for item in items
@@ -273,7 +266,7 @@ class ThreadWatcher:
         with suppress(*t3_code.T3_CODE_ERRORS):
             projection = self.projection()
             self.request_generated_title(projection)
-            for item in json_objects(projection.get("turnItems")):
+            for item in t3_code.json_objects(projection.get("turnItems")):
                 item_id = cast("str", item["id"])
                 if item_id in self.previous_item_ids:
                     continue
@@ -307,7 +300,8 @@ class ThreadWatcher:
     def request_generated_title(self, projection: ledger.JsonObject) -> None:
         # T3 Code titles from the thread's messages and produces nothing while it has none.
         if not self.is_title_request_pending or not any(
-            item.get("type") == "user_message" for item in json_objects(projection.get("turnItems"))
+            item.get("type") == "user_message"
+            for item in t3_code.json_objects(projection.get("turnItems"))
         ):
             return
         self.is_title_request_pending = False
@@ -496,7 +490,7 @@ def has_active_run(run: ledger.JsonObject | None) -> bool:
 def run_items(projection: ledger.JsonObject, run: ledger.JsonObject) -> list[ledger.JsonObject]:
     return [
         item
-        for item in json_objects(projection.get("turnItems"))
+        for item in t3_code.json_objects(projection.get("turnItems"))
         if item.get("runId") == run.get("id")
     ]
 
@@ -506,7 +500,7 @@ def is_continuation_start_retried(projection: ledger.JsonObject, run: ledger.Jso
         return False
     if any(
         turn.get("runAttemptId") == run.get("activeAttemptId")
-        for turn in json_objects(projection.get("providerTurns"))
+        for turn in t3_code.json_objects(projection.get("providerTurns"))
     ):
         return False
     failures = [ledger.json_object(item.get("failure")) for item in run_items(projection, run)]
@@ -537,7 +531,7 @@ def has_unfinished_subagent_work(
         return False
     subagents = [
         item
-        for item in json_objects(projection.get("turnItems"))
+        for item in t3_code.json_objects(projection.get("turnItems"))
         if item.get("type") == SUBAGENT_ITEM_TYPE
     ]
     if any(item.get("status") not in TERMINAL_ITEM_STATUSES for item in subagents):
@@ -554,14 +548,14 @@ def has_unfinished_subagent_work(
 
 
 def is_session_ended(projection: ledger.JsonObject) -> bool:
-    sessions = json_objects(projection.get("providerSessions"))
+    sessions = t3_code.json_objects(projection.get("providerSessions"))
     return all(session.get("status") in SESSION_ENDED_STATUSES for session in sessions)
 
 
 def is_request_pending(projection: ledger.JsonObject) -> bool:
     return any(
         request.get("status") == "pending"
-        for request in json_objects(projection.get("runtimeRequests"))
+        for request in t3_code.json_objects(projection.get("runtimeRequests"))
     )
 
 
@@ -577,7 +571,7 @@ def last_reply(projection: ledger.JsonObject, run: ledger.JsonObject | None) -> 
         return None
     replies = [
         turn_item_progress(item)
-        for item in json_objects(projection.get("turnItems"))
+        for item in t3_code.json_objects(projection.get("turnItems"))
         if item.get("type") == "assistant_message" and item.get("runId") == run.get("id")
     ]
     return next((reply for reply in reversed(replies) if reply is not None), None)
@@ -613,7 +607,7 @@ def is_sent_run_cancelled_before_start(
 ) -> bool:
     return any(
         run.get("id") == watcher.run_id and t3_code.is_cancelled_before_start(run)
-        for run in json_objects(projection.get("runs"))
+        for run in t3_code.json_objects(projection.get("runs"))
     )
 
 

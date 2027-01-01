@@ -5,9 +5,8 @@ use std::cell::Cell;
 use gpui::{Bounds, PathPromptOptions, TextLayout, canvas, fill, size};
 
 use super::*;
-use crate::agent_controls::{self, BACKENDS, DEFAULT_LABEL};
+use crate::agent_controls::{BACKENDS, ModelCatalog};
 use crate::alias::{self, Alias, AliasTiming};
-use crate::golem_cli;
 use crate::ledger::BACKEND_T3;
 use crate::new_task::{Field, NewTask, TIMINGS, Timing, folder_text, task_folder_times};
 
@@ -26,6 +25,7 @@ const STEP_LABEL: &str = "Then";
 const BACKEND_LABEL: &str = "Backend";
 const MODEL_LABEL: &str = "Model";
 const EFFORT_LABEL: &str = "Effort";
+const MORE_MODELS_LABEL: &str = "Other\u{2026}";
 const CARET_WIDTH: f32 = 1.5;
 const ENTER_SYMBOL: &str = "\u{23ce}";
 
@@ -150,8 +150,8 @@ impl BoardView {
             self.new_task_count += 1;
             let config = alias::load_config();
             let is_t3_default = config.default_backend == BACKEND_T3;
-            let models = agent_controls::load_models(&golem_cli::t3_home());
-            let mut task = NewTask::new(self.new_task_count, config, models);
+            let catalog = ModelCatalog::load(&self.snapshot.tasks);
+            let mut task = NewTask::new(self.new_task_count, config, catalog);
             task.add_folders(task_folder_times(&self.snapshot.tasks));
             if is_t3_default {
                 task.add_folders(self.t3_folder_times.clone());
@@ -178,7 +178,7 @@ impl BoardView {
     pub(super) fn refresh_new_task_sources(&mut self, cx: &mut Context<Self>) {
         if let Some(sheet) = self.new_task.as_mut() {
             sheet.task.config = alias::load_config();
-            sheet.task.models = agent_controls::load_models(&golem_cli::t3_home());
+            sheet.task.catalog = ModelCatalog::load(&self.snapshot.tasks);
             self.fetch_t3_folders(cx);
         }
     }
@@ -448,10 +448,14 @@ impl BoardView {
                 sheet.task.match_index = wrapped_index(sheet.task.match_index, delta, match_count);
             }
             Field::Step(_) => sheet.move_caret_by_line(delta),
-            Field::Folder | Field::Model => {}
+            Field::Folder => {}
             Field::Backend => {
                 sheet.error = None;
                 sheet.task.move_backend(delta);
+            }
+            Field::Model => {
+                sheet.error = None;
+                sheet.task.move_model(delta);
             }
             Field::Effort => {
                 sheet.error = None;
@@ -532,7 +536,7 @@ impl BoardView {
             (KEY_BACKSPACE, Field::Step(_)) if !event.is_held && sheet.task.remove_empty_step() => {
                 self.reveal_new_task_focus();
             }
-            ("left" | "right", Field::Backend | Field::Effort) => {
+            ("left" | "right", Field::Backend | Field::Model | Field::Effort) => {
                 self.move_in_new_task(if key == "left" { -1 } else { 1 });
             }
             ("left" | "right", Field::Timing)
@@ -818,10 +822,9 @@ impl BoardView {
         let matches = sheet.task.model_matches();
         let rows = matches.iter().enumerate().map(|(index, model)| {
             let is_current = index == current;
-            let name = model.map_or(DEFAULT_LABEL, |model| &model.name).to_string();
             choice_row(("model", index), is_current, theme)
-                .child(div().flex_none().child(name))
-                .children(model.map(|model| dim_text(model.slug.clone(), is_current, theme)))
+                .child(div().flex_none().child(model.name.clone()))
+                .child(dim_text(model.slug.clone(), is_current, theme))
                 .when(is_current, |this| this.child(sheet.choice_revealer()))
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     this.pick_model_row(index);
@@ -876,7 +879,7 @@ impl BoardView {
         )
     }
 
-    /// The backend, model and effort rows. The effort's is empty when the model offers none.
+    /// The backend, model and effort rows. The last two are empty when there's nothing to pick.
     fn render_agent(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<[Div; 3]> {
         let task = &self.new_task.as_ref()?.task;
         let controls = task.agent_controls();
@@ -902,38 +905,37 @@ impl BoardView {
             .items_center()
         };
 
-        let model = if controls.model.is_locked {
-            locked_row(MODEL_LABEL, controls.model_label())
+        let model = if let Some(name) = controls.locked_model {
+            let label = controls.model.map_or(name, |model| model.name.clone());
+            locked_row(MODEL_LABEL, label)
+        } else if controls.models.is_empty() {
+            div()
         } else {
-            let is_focused = task.field == Field::Model;
-            let row = choice_row("picked-model", is_focused, theme)
-                .flex_1()
-                .min_w_0()
-                .ml(px(-CHOICE_PADDING))
-                .child(div().flex_1().child(controls.model_label()))
-                .when(is_focused, |this| {
-                    this.child(filled_kbd(ENTER_SYMBOL, theme))
-                })
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    this.focus_new_task_field(Field::Model);
-                    this.open_model_picker();
-                    cx.notify();
-                }));
-            labelled_row(MODEL_LABEL, theme).items_center().child(row)
+            let current = controls.model.map(|model| &model.slug);
+            let suggested = (controls.suggested_models.iter())
+                .map(|model| (model.short_name().to_string(), current == Some(&model.slug)));
+            let more_label = if task.field == Field::Model {
+                format!("{MORE_MODELS_LABEL} {ENTER_SYMBOL}")
+            } else {
+                MORE_MODELS_LABEL.to_string()
+            };
+            let choices = suggested.chain([(more_label, false)]).collect();
+            let pick = NewTask::pick_suggested_model;
+            self.render_choices(Field::Model, MODEL_LABEL, choices, pick, theme, cx)
         };
 
-        let effort = if controls.effort.is_locked {
-            locked_row(EFFORT_LABEL, controls.effort_label())
-        } else if controls.is_effort_shown() {
-            let picked = controls.effort.value.as_ref();
-            let levels = (controls.effort_levels.iter())
-                .map(|level| (level.label.clone(), picked == Some(&level.id)));
-            let choices = [(DEFAULT_LABEL.to_string(), picked.is_none())];
-            let choices = choices.into_iter().chain(levels).collect();
+        let effort = if let Some(id) = controls.locked_effort {
+            let label = controls.effort.map_or(id, |level| level.label.clone());
+            locked_row(EFFORT_LABEL, label)
+        } else if controls.effort_levels.is_empty() {
+            div()
+        } else {
+            let current = controls.effort.map(|level| &level.id);
+            let choices = (controls.effort_levels.iter())
+                .map(|level| (level.label.clone(), current == Some(&level.id)))
+                .collect();
             let pick = NewTask::pick_effort;
             self.render_choices(Field::Effort, EFFORT_LABEL, choices, pick, theme, cx)
-        } else {
-            div()
         };
         Some([backend, model, effort])
     }

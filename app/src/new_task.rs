@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use crate::agent_controls::{AgentControls, AgentPicks, BACKENDS, DEFAULT_LABEL, Model};
+use crate::agent_controls::{AgentControls, AgentPicks, BACKENDS, Model, ModelCatalog};
 use crate::alias::{self, Alias, AliasTiming, Expansion, GolemConfig};
 use crate::board;
 use crate::ledger::Tasks;
@@ -74,7 +74,7 @@ pub struct NewTask {
     /// `None` until one is picked.
     pub folder: Option<String>,
     pub folder_picker: Option<Picker>,
-    pub models: Vec<Model>,
+    pub catalog: ModelCatalog,
     agent_picks: AgentPicks,
     pub model_picker: Option<Picker>,
     pub timing: Timing,
@@ -133,7 +133,7 @@ pub fn folder_text(folder: &str) -> (String, String) {
 }
 
 impl NewTask {
-    pub fn new(id: u64, config: GolemConfig, models: Vec<Model>) -> NewTask {
+    pub fn new(id: u64, config: GolemConfig, catalog: ModelCatalog) -> NewTask {
         NewTask {
             id,
             config,
@@ -143,7 +143,7 @@ impl NewTask {
             folder_times: FolderTimes::new(),
             folder: None,
             folder_picker: None,
-            models,
+            catalog,
             agent_picks: AgentPicks::default(),
             model_picker: None,
             timing: Timing::Now,
@@ -256,14 +256,15 @@ impl NewTask {
             &self.agent_picks,
             &self.config.default_backend,
             &self.expansion().unwrap_or_default(),
-            &self.models,
+            &self.catalog,
         )
     }
 
     /// Forgets the picked model and effort when the controls no longer offer them.
     fn drop_unoffered_picks(&mut self) {
         let controls = self.agent_controls();
-        let (model, effort) = (controls.model.picked(), controls.effort.picked());
+        let model = controls.picked_model.map(|model| model.slug.clone());
+        let effort = controls.picked_effort.map(|level| level.id.clone());
         self.agent_picks.model = model;
         self.agent_picks.effort = effort;
     }
@@ -279,44 +280,58 @@ impl NewTask {
         self.pick_backend(wrapped_index(index.unwrap_or(0), delta, BACKENDS.len()));
     }
 
-    /// Picks an effort level, or Default at index 0.
-    pub fn pick_effort(&mut self, index: usize) {
+    fn set_model(&mut self, slug: String) {
+        self.agent_picks.model = Some(slug);
+        self.drop_unoffered_picks();
+    }
+
+    /// Picks a suggested model, or opens the full list from the choice after them.
+    pub fn pick_suggested_model(&mut self, index: usize) {
         let controls = self.agent_controls();
-        let level = index
-            .checked_sub(1)
-            .map(|index| controls.effort_levels[index]);
-        self.agent_picks.effort = level.map(|level| level.id.clone());
+        match controls.suggested_models.get(index) {
+            Some(model) => {
+                let slug = model.slug.clone();
+                self.set_model(slug);
+            }
+            None => self.open_model_picker(),
+        }
+    }
+
+    pub fn move_model(&mut self, delta: isize) {
+        let controls = self.agent_controls();
+        let slug = controls.model.map(|model| &model.slug);
+        let index = (controls.suggested_models.iter()).position(|model| Some(&model.slug) == slug);
+        let count = controls.suggested_models.len();
+        self.pick_suggested_model(wrapped_index(index.unwrap_or(0), delta, count));
+    }
+
+    pub fn pick_effort(&mut self, index: usize) {
+        let id = self.agent_controls().effort_levels[index].id.clone();
+        self.agent_picks.effort = Some(id);
     }
 
     pub fn move_effort(&mut self, delta: isize) {
         let controls = self.agent_controls();
-        let levels = &controls.effort_levels;
-        let index = (levels.iter())
-            .position(|level| Some(&level.id) == controls.effort.value.as_ref())
-            .map_or(0, |index| index + 1);
-        let new_index = wrapped_index(index, delta, levels.len() + 1);
-        self.pick_effort(new_index);
+        let id = controls.effort.map(|level| &level.id);
+        let index = (controls.effort_levels.iter()).position(|level| Some(&level.id) == id);
+        let count = controls.effort_levels.len();
+        self.pick_effort(wrapped_index(index.unwrap_or(0), delta, count));
     }
 
-    /// The models that match the picker's search, with `None` for Default.
-    pub fn model_matches(&self) -> Vec<Option<&Model>> {
+    /// The models that match the picker's search.
+    pub fn model_matches(&self) -> Vec<&Model> {
         let query = self.model_picker.as_ref().map(|picker| &picker.query.text);
         let query = query.map_or(String::new(), |query| query.trim().to_lowercase());
         let is_match = |text: &str| text.to_lowercase().contains(&query);
-        let models = self.agent_controls().models.into_iter().map(Some);
-        ([None].into_iter().chain(models))
-            .filter(|model| match model {
-                Some(model) => is_match(&model.name) || is_match(&model.slug),
-                None => is_match(DEFAULT_LABEL),
-            })
+        (self.agent_controls().models.into_iter())
+            .filter(|model| is_match(&model.name) || is_match(&model.slug))
             .collect()
     }
 
     pub fn open_model_picker(&mut self) {
         self.model_picker = None;
-        let picked = self.agent_controls().model.value;
-        let index = (self.model_matches().iter())
-            .position(|model| model.map(|model| &model.slug) == picked.as_ref());
+        let slug = self.agent_controls().model.map(|model| &model.slug);
+        let index = (self.model_matches().iter()).position(|model| Some(&model.slug) == slug);
         self.model_picker = Some(Picker {
             index: index.unwrap_or(0),
             ..Picker::default()
@@ -325,12 +340,11 @@ impl NewTask {
 
     /// Picks the model in this row of the picker, if the search left any.
     pub fn pick_model(&mut self, index: usize) {
-        let Some(model) = self.model_matches().get(index).copied() else {
+        let Some(slug) = (self.model_matches().get(index)).map(|model| model.slug.clone()) else {
             return;
         };
-        self.agent_picks.model = model.map(|model| model.slug.clone());
         self.model_picker = None;
-        self.drop_unoffered_picks();
+        self.set_model(slug);
     }
 
     // ---- fields -----------------------------------------------------------------------------
@@ -338,10 +352,11 @@ impl NewTask {
     /// The folder comes first, so Shift-Tab from the prompt reaches it.
     fn fields(&self) -> Vec<Field> {
         let controls = self.agent_controls();
-        let is_effort_open = controls.is_effort_shown() && !controls.effort.is_locked;
+        let is_model_open = controls.locked_model.is_none() && !controls.models.is_empty();
+        let is_effort_open = controls.locked_effort.is_none() && !controls.effort_levels.is_empty();
         let agent = [
             (Field::Backend, !controls.is_backend_locked),
-            (Field::Model, !controls.model.is_locked),
+            (Field::Model, is_model_open),
             (Field::Effort, is_effort_open),
         ];
         let agent = (agent.into_iter()).filter_map(|(field, is_open)| is_open.then_some(field));
@@ -588,7 +603,7 @@ mod tests {
 
     fn new_task(steps: &[&str]) -> NewTask {
         let config = alias::parse_config(ALIASES);
-        let mut new_task = NewTask::new(1, config, agent_controls::tests::cached_models());
+        let mut new_task = NewTask::new(1, config, agent_controls::tests::catalog());
         new_task.steps = (steps.iter())
             .map(|text| TextInput {
                 text: text.to_string(),
@@ -663,15 +678,14 @@ mod tests {
     }
 
     fn pick_model(new_task: &mut NewTask, slug: &str) {
-        let index = (new_task.model_matches().iter())
-            .position(|model| model.is_some_and(|model| model.slug == slug));
+        let index = (new_task.model_matches().iter()).position(|model| model.slug == slug);
         new_task.pick_model(index.unwrap());
     }
 
     fn pick_effort(new_task: &mut NewTask, id: &str) {
         let index =
             (new_task.agent_controls().effort_levels.iter()).position(|level| level.id == id);
-        new_task.pick_effort(index.unwrap() + 1);
+        new_task.pick_effort(index.unwrap());
     }
 
     fn pick_backend(new_task: &mut NewTask, backend: &str) {
@@ -689,8 +703,8 @@ mod tests {
             (
                 "claude",
                 "claude-opus-5-5",
-                "max",
-                "--then=check -- --model claude-opus-5-5 --effort max",
+                "high",
+                "--then=check -- --model claude-opus-5-5 --effort high",
             ),
             (
                 "codex",
@@ -723,11 +737,11 @@ mod tests {
             queued_arguments(&new_task),
             "--backend=t3 -- --provider claude --model claude-opus-5-5 --effort high"
         );
-        pick_effort(&mut new_task, "ultrathink");
+        pick_effort(&mut new_task, "medium");
         pick_backend(&mut new_task, "codex");
         pick_backend(&mut new_task, "claude");
         assert_eq!(queued_arguments(&new_task), "");
-        pick_effort(&mut new_task, "max");
+        pick_effort(&mut new_task, "high");
         pick_model(&mut new_task, "claude-haiku-4-5");
         assert!(!new_task.fields().contains(&Field::Effort));
         pick_model(&mut new_task, "claude-opus-5-5");
@@ -745,10 +759,10 @@ mod tests {
             astra.fields(),
             [Field::Folder, Field::Step(0), Field::Effort, Field::Timing]
         );
-        pick_effort(&mut astra, "high");
+        pick_effort(&mut astra, "ultra");
         assert_eq!(
             queued_arguments(&astra),
-            "astra -- -c model_reasoning_effort=high"
+            "astra -- -c model_reasoning_effort=ultra"
         );
 
         let mut deep = new_task(&["deep"]);

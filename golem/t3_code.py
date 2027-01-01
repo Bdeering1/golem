@@ -351,16 +351,34 @@ def project_id(origin: str, token: str, root: str) -> str:
     return added_id
 
 
+def json_objects(value: object) -> list[ledger.JsonObject]:
+    if not isinstance(value, list):
+        return []
+    return [
+        cast("ledger.JsonObject", item)
+        for item in cast("list[object]", value)
+        if isinstance(item, dict)
+    ]
+
+
 def cached_models(driver: str) -> list[ledger.JsonObject]:
     cache = ledger.load_json(t3_home() / "caches" / f"{driver}.json")
-    return cast("list[ledger.JsonObject]", cache.get("models", []))
+    return json_objects(cache.get("models"))
+
+
+def default_selection(driver: str) -> ledger.JsonObject:
+    """The model and options T3 Code starts new threads with, when it starts them on this driver."""
+    settings = ledger.load_json(t3_home() / "userdata" / "settings.json")
+    selection = ledger.json_object(settings.get("defaultModelSelection")) or {}
+    return selection if selection.get("instanceId") == driver else {}
 
 
 def default_model(driver: str) -> str:
-    slug = next(
-        (model.get("slug") for model in cached_models(driver) if model.get("isDefault")), None
-    )
-    return slug if isinstance(slug, str) else DEFAULT_MODELS[driver]
+    slugs = [
+        default_selection(driver).get("model"),
+        *(model.get("slug") for model in cached_models(driver) if model.get("isDefault")),
+    ]
+    return next((slug for slug in slugs if isinstance(slug, str)), DEFAULT_MODELS[driver])
 
 
 def effort_levels(driver: str, model: str) -> list[str] | None:
@@ -374,17 +392,24 @@ def effort_levels(driver: str, model: str) -> list[str] | None:
     )
     if entry is None:
         return None
-    capabilities = cast("ledger.JsonObject", entry.get("capabilities", {}))
-    descriptors = cast("list[ledger.JsonObject]", capabilities.get("optionDescriptors", []))
-    for descriptor in descriptors:
+    capabilities = ledger.json_object(entry.get("capabilities")) or {}
+    for descriptor in json_objects(capabilities.get("optionDescriptors")):
         if descriptor.get("id") == EFFORT_OPTION_IDS[driver]:
-            options = cast("list[ledger.JsonObject]", descriptor.get("options", []))
-            return [cast("str", option["id"]) for option in options]
+            return [cast("str", option["id"]) for option in json_objects(descriptor.get("options"))]
     return []
 
 
-def effort_options(driver: str, effort: str | None) -> list[ledger.JsonObject]:
-    return [{"id": EFFORT_OPTION_IDS[driver], "value": effort}] if effort else []
+def model_options(driver: str, model: str, effort: str | None) -> list[ledger.JsonObject]:
+    selection = default_selection(driver)
+    is_default = selection.get("model") == model
+    options = json_objects(selection.get("options")) if is_default else []
+    if effort is None:
+        return options
+    effort_id = EFFORT_OPTION_IDS[driver]
+    return [
+        *(option for option in options if option.get("id") != effort_id),
+        {"id": effort_id, "value": effort},
+    ]
 
 
 def worktree_and_branch(task: ledger.Task, root: str) -> tuple[str | None, str | None]:

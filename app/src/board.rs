@@ -1280,6 +1280,11 @@ pub fn agent_argument_value<'a>(agent_args: &'a [String], name: &str) -> Option<
         })
 }
 
+/// The model the task ran on, or the one it asks for.
+pub fn task_model(task: &Task) -> Option<&str> {
+    (task.model.as_deref()).or_else(|| agent_argument_value(&task.agent_args, MODEL_ARGUMENT))
+}
+
 fn t3_provider(task: &Task) -> &str {
     agent_argument_value(&task.agent_args, PROVIDER_ARGUMENT).unwrap_or(DEFAULT_T3_PROVIDER)
 }
@@ -1313,11 +1318,7 @@ pub fn task_fields(
         BACKEND_T3 => format!("{BACKEND_T3} ({})", t3_provider(task)),
         _ => task.backend.clone(),
     };
-    let model = task
-        .model
-        .as_deref()
-        .or_else(|| agent_argument_value(&task.agent_args, MODEL_ARGUMENT))
-        .unwrap_or_default();
+    let model = task_model(task).unwrap_or_default();
     let worktree = task
         .worktree
         .as_deref()

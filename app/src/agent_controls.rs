@@ -1,29 +1,47 @@
 //! The new task prompt's backend, model and effort: what each offers, and the golem arguments
 //! that set them.
 
+use std::collections::HashMap;
 use std::path::Path;
 
 use serde::Deserialize;
+use serde_json::Value;
 
 use crate::alias::Expansion;
 use crate::board;
-use crate::ledger::{BACKEND_CLAUDE, BACKEND_CODEX, BACKEND_T3, DEFAULT_T3_PROVIDER};
+use crate::golem_cli;
+use crate::ledger::{self, BACKEND_CLAUDE, BACKEND_CODEX, BACKEND_T3, DEFAULT_T3_PROVIDER, Tasks};
 
 pub const BACKENDS: [&str; 3] = [BACKEND_CLAUDE, BACKEND_CODEX, BACKEND_T3];
-pub const DEFAULT_LABEL: &str = "Default";
+/// What fits on the model row beside the button for the full list.
+const SUGGESTED_MODEL_LIMIT: usize = 3;
+const MODEL_BRANDS: [&str; 2] = ["Claude ", "GPT-"];
 const SHORT_MODEL_ARGUMENT: &str = "-m";
 const EFFORT_ARGUMENT: &str = "--effort";
 const CONFIG_ARGUMENT: &str = "--config";
 const SHORT_CONFIG_ARGUMENT: &str = "-c";
 const CODEX_MODEL_KEY: &str = "model";
 const CODEX_EFFORT_KEY: &str = "model_reasoning_effort";
-/// T3 Code offers this for Claude models, but the claude CLI ignores it.
-const T3_ONLY_EFFORT: &str = "ultrathink";
 
-/// A provider, its T3 Code model cache and the option there that holds a model's effort levels.
-const MODEL_CACHES: [(&str, &str, &str); 2] = [
-    (BACKEND_CLAUDE, "claudeAgent.json", "effort"),
-    (BACKEND_CODEX, "codex.json", "reasoningEffort"),
+struct Provider {
+    name: &'static str,
+    /// T3 Code's ID for it, which also names its model cache.
+    instance_id: &'static str,
+    /// The T3 Code option that holds a model's effort levels.
+    effort_option_id: &'static str,
+}
+
+const PROVIDERS: [Provider; 2] = [
+    Provider {
+        name: BACKEND_CLAUDE,
+        instance_id: "claudeAgent",
+        effort_option_id: "effort",
+    },
+    Provider {
+        name: BACKEND_CODEX,
+        instance_id: "codex",
+        effort_option_id: "reasoningEffort",
+    },
 ];
 
 pub struct Model {
@@ -32,19 +50,23 @@ pub struct Model {
     pub name: String,
     aliases: Vec<String>,
     is_default: bool,
+    is_legacy: bool,
     effort_levels: Vec<EffortLevel>,
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct EffortLevel {
     pub id: String,
     pub label: String,
+    #[serde(default)]
+    is_default: bool,
 }
 
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct ModelCache {
-    models: Vec<serde_json::Value>,
+    models: Vec<Value>,
 }
 
 #[derive(Deserialize)]
@@ -56,6 +78,8 @@ struct CachedModel {
     aliases: Vec<String>,
     #[serde(default)]
     is_default: bool,
+    #[serde(default)]
+    is_legacy: bool,
     capabilities: Option<Capabilities>,
 }
 
@@ -66,50 +90,226 @@ struct Capabilities {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct OptionDescriptor {
     id: String,
     #[serde(default)]
     options: Vec<EffortLevel>,
+    /// Levels that only work as a keyword in the prompt, such as Ultrathink.
+    #[serde(default)]
+    prompt_injected_values: Vec<String>,
 }
 
-/// The models in T3 Code's caches, which are missing when T3 Code isn't installed.
-pub fn load_models(t3_home: &Path) -> Vec<Model> {
-    (MODEL_CACHES.into_iter())
-        .flat_map(|(provider, file_name, effort_option_id)| {
-            let path = t3_home.join("caches").join(file_name);
-            let text = std::fs::read_to_string(path).unwrap_or_default();
-            parse_models(provider, effort_option_id, &text)
-        })
-        .collect()
-}
-
-fn parse_models(provider: &'static str, effort_option_id: &str, text: &str) -> Vec<Model> {
+fn parse_models(provider: &Provider, text: &str) -> Vec<Model> {
     let cache: ModelCache = serde_json::from_str(text).unwrap_or_default();
     (cache.models.into_iter())
         .filter_map(|model| serde_json::from_value::<CachedModel>(model).ok())
         .map(|model| {
-            let options = model.capabilities.unwrap_or_default().option_descriptors;
+            let descriptors = model.capabilities.unwrap_or_default().option_descriptors;
             let effort_option =
-                (options.into_iter()).find(|descriptor| descriptor.id == effort_option_id);
+                (descriptors.into_iter()).find(|option| option.id == provider.effort_option_id);
+            let effort_levels = effort_option.map_or(Vec::new(), |option| {
+                let mut levels = option.options;
+                levels.retain(|level| !option.prompt_injected_values.contains(&level.id));
+                levels
+            });
             Model {
-                provider,
+                provider: provider.name,
                 slug: model.slug,
                 name: model.name,
                 aliases: model.aliases,
                 is_default: model.is_default,
-                effort_levels: effort_option.map_or(Vec::new(), |option| option.options),
+                is_legacy: model.is_legacy,
+                effort_levels,
             }
         })
         .collect()
 }
 
 impl Model {
+    /// Whether the name is this model's, ignoring a context size such as `opus[1m]`.
     fn is_named(&self, name: &str) -> bool {
+        let name = name.split('[').next().unwrap_or(name);
         self.slug == name || self.aliases.iter().any(|alias| alias == name)
+    }
+
+    /// The name without its brand, to fit more models on a row.
+    pub fn short_name(&self) -> &str {
+        (MODEL_BRANDS.iter())
+            .find_map(|brand| self.name.strip_prefix(brand))
+            .unwrap_or(&self.name)
     }
 }
 
-/// What was picked in the controls; `None` is each control's default.
+/// The model and effort a backend's tasks run with on a provider when golem passes neither.
+struct Defaults {
+    backend: &'static str,
+    provider: &'static str,
+    model: Option<String>,
+    effort: Option<String>,
+    /// Efforts set for one model, by its slug.
+    model_efforts: HashMap<String, String>,
+}
+
+fn string(value: &Value) -> Option<String> {
+    value.as_str().map(str::to_string)
+}
+
+fn claude_defaults(settings: &Value) -> Defaults {
+    let effort = |settings: &Value| string(&settings["effortLevel"]);
+    let model_settings = settings["modelSettings"].as_object().into_iter().flatten();
+    Defaults {
+        backend: BACKEND_CLAUDE,
+        provider: BACKEND_CLAUDE,
+        model: string(&settings["model"]),
+        effort: effort(settings),
+        model_efforts: model_settings
+            .filter_map(|(slug, settings)| Some((slug.clone(), effort(settings)?)))
+            .collect(),
+    }
+}
+
+fn codex_defaults(config: &toml::Table) -> Defaults {
+    let setting = |key| config.get(key)?.as_str().map(str::to_string);
+    Defaults {
+        backend: BACKEND_CODEX,
+        provider: BACKEND_CODEX,
+        model: setting(CODEX_MODEL_KEY),
+        effort: setting(CODEX_EFFORT_KEY),
+        model_efforts: HashMap::new(),
+    }
+}
+
+/// golem applies T3 Code's default effort only to its default model.
+fn t3_defaults(settings: &Value) -> Option<Defaults> {
+    let selection = &settings["defaultModelSelection"];
+    let provider =
+        (PROVIDERS.iter()).find(|provider| selection["instanceId"] == provider.instance_id)?;
+    let model = string(&selection["model"])?;
+    let mut options = selection["options"].as_array().into_iter().flatten();
+    let effort = options
+        .find(|option| option["id"] == provider.effort_option_id)
+        .and_then(|option| string(&option["value"]));
+    Some(Defaults {
+        backend: BACKEND_T3,
+        provider: provider.name,
+        model: Some(model.clone()),
+        effort: None,
+        model_efforts: effort.map(|effort| (model, effort)).into_iter().collect(),
+    })
+}
+
+/// The models T3 Code lists, and what decides which of them to suggest.
+#[derive(Default)]
+pub struct ModelCatalog {
+    /// Empty when T3 Code isn't installed.
+    models: Vec<Model>,
+    defaults: Vec<Defaults>,
+    /// The slugs of the models tasks ran on, latest first.
+    recent: Vec<String>,
+    /// The slugs of the models starred in T3 Code.
+    starred: Vec<String>,
+}
+
+fn read_json(path: &Path) -> Value {
+    let text = std::fs::read_to_string(path).unwrap_or_default();
+    serde_json::from_str(&text).unwrap_or_default()
+}
+
+fn recent_models(tasks: &Tasks) -> Vec<String> {
+    let mut tasks: Vec<_> = (tasks.values())
+        .filter_map(|task| Some((task.started_at.as_deref()?, board::task_model(task)?)))
+        .collect();
+    tasks.sort_by_key(|(started_at, _)| std::cmp::Reverse(*started_at));
+    (tasks.into_iter())
+        .map(|(_, model)| model.to_string())
+        .collect()
+}
+
+impl ModelCatalog {
+    pub fn load(tasks: &Tasks) -> ModelCatalog {
+        let t3_home = golem_cli::t3_home();
+        let t3_settings = read_json(&t3_home.join("userdata").join("settings.json"));
+        let claude_settings = ledger::home_directory()
+            .join(".claude")
+            .join("settings.json");
+        let codex_config = std::fs::read_to_string(golem_cli::codex_home().join("config.toml"));
+        let codex_config = codex_config.unwrap_or_default().parse().unwrap_or_default();
+        ModelCatalog {
+            models: (PROVIDERS.iter())
+                .flat_map(|provider| {
+                    let file_name = format!("{}.json", provider.instance_id);
+                    let path = t3_home.join("caches").join(file_name);
+                    parse_models(provider, &std::fs::read_to_string(path).unwrap_or_default())
+                })
+                .collect(),
+            defaults: [
+                claude_defaults(&read_json(&claude_settings)),
+                codex_defaults(&codex_config),
+            ]
+            .into_iter()
+            .chain(t3_defaults(&t3_settings))
+            .collect(),
+            recent: recent_models(tasks),
+            starred: (t3_settings["favorites"].as_array().into_iter().flatten())
+                .filter_map(|favorite| string(&favorite["model"]))
+                .collect(),
+        }
+    }
+
+    fn defaults(&self, backend: &str, provider: &str) -> Option<&Defaults> {
+        (self.defaults.iter())
+            .find(|defaults| defaults.backend == backend && defaults.provider == provider)
+    }
+
+    fn default_model(&self, backend: &str, provider: &str) -> Option<&Model> {
+        let name = (self.defaults(backend, provider)).and_then(|defaults| defaults.model.as_ref());
+        (self.models.iter())
+            .filter(|model| model.provider == provider)
+            .find(|model| name.map_or(model.is_default, |name| model.is_named(name)))
+    }
+
+    fn default_effort<'a>(&self, backend: &str, model: &'a Model) -> Option<&'a EffortLevel> {
+        let effort = (self.defaults(backend, model.provider)).and_then(|defaults| {
+            (defaults.model_efforts.get(&model.slug)).or(defaults.effort.as_ref())
+        });
+        let mut levels = model.effort_levels.iter();
+        (levels.clone())
+            .find(|level| Some(&level.id) == effort)
+            .or_else(|| levels.find(|level| level.is_default))
+    }
+
+    /// The models to show without opening the full list: the default, then recently used and
+    /// starred ones, then T3 Code's current ones. A picked model that isn't one of them comes last.
+    fn suggested_models<'a>(
+        &'a self,
+        offered: &[&'a Model],
+        default: Option<&'a Model>,
+        picked: Option<&'a Model>,
+    ) -> Vec<&'a Model> {
+        let named = (self.recent.iter().chain(&self.starred))
+            .filter_map(|name| offered.iter().copied().find(|model| model.is_named(name)));
+        let current = offered.iter().copied().filter(|model| !model.is_legacy);
+        let mut suggested: Vec<&Model> = Vec::new();
+        for model in default.into_iter().chain(named).chain(current) {
+            if suggested.len() == SUGGESTED_MODEL_LIMIT {
+                break;
+            }
+            if !suggested.iter().any(|other| other.slug == model.slug) {
+                suggested.push(model);
+            }
+        }
+        if let Some(picked) = picked
+            && !suggested.iter().any(|other| other.slug == picked.slug)
+        {
+            suggested.truncate(SUGGESTED_MODEL_LIMIT - 1);
+            suggested.push(picked);
+        }
+        suggested
+    }
+}
+
+/// What was picked in the controls; `None` leaves the backend's default.
 #[derive(Default)]
 pub struct AgentPicks {
     pub backend: Option<String>,
@@ -117,32 +317,21 @@ pub struct AgentPicks {
     pub effort: Option<String>,
 }
 
-pub struct AgentSetting {
-    pub value: Option<String>,
-    /// Whether the alias sets the value, so the control can't change it.
-    pub is_locked: bool,
-}
-
-impl AgentSetting {
-    fn new(locked: Option<String>, picked: Option<String>) -> AgentSetting {
-        AgentSetting {
-            is_locked: locked.is_some(),
-            value: locked.or(picked),
-        }
-    }
-
-    pub fn picked(self) -> Option<String> {
-        self.value.filter(|_| !self.is_locked)
-    }
-}
-
 pub struct AgentControls<'a> {
     pub backend: String,
     pub is_backend_locked: bool,
     pub models: Vec<&'a Model>,
-    pub model: AgentSetting,
+    pub suggested_models: Vec<&'a Model>,
+    /// The model the task will run on, when it's one of T3 Code's.
+    pub model: Option<&'a Model>,
+    /// The model the alias sets, as it's written there.
+    pub locked_model: Option<String>,
+    pub picked_model: Option<&'a Model>,
     pub effort_levels: Vec<&'a EffortLevel>,
-    pub effort: AgentSetting,
+    /// The effort the task will run with.
+    pub effort: Option<&'a EffortLevel>,
+    pub locked_effort: Option<String>,
+    pub picked_effort: Option<&'a EffortLevel>,
     is_provider_locked: bool,
     /// An argument the alias passes that the backend's CLI lacks or reads differently.
     pub unsupported_argument: Option<&'static str>,
@@ -172,7 +361,7 @@ impl<'a> AgentControls<'a> {
         picks: &AgentPicks,
         default_backend: &str,
         expansion: &Expansion,
-        models: &'a [Model],
+        catalog: &'a ModelCatalog,
     ) -> AgentControls<'a> {
         let backend = (expansion.backend.as_ref())
             .or(picks.backend.as_ref())
@@ -195,25 +384,28 @@ impl<'a> AgentControls<'a> {
             None => backend,
         };
         let is_any_provider = is_t3 && locked_provider.is_none();
-        let models: Vec<&Model> = (models.iter())
+        let models: Vec<&Model> = (catalog.models.iter())
             .filter(|model| is_any_provider || model.provider == default_provider)
             .collect();
+        let default_model = catalog.default_model(backend, default_provider);
         let picked_model = (models.iter().copied())
             .find(|model| locked_model.is_none() && picks.model.as_ref() == Some(&model.slug));
-        let current_model = picked_model.or_else(|| {
-            (models.iter().copied())
-                .filter(|model| model.provider == default_provider)
-                .find(|model| match &locked_model {
-                    Some(name) => model.is_named(name),
-                    None => model.is_default,
-                })
-        });
-        let effort_levels: Vec<&EffortLevel> = (current_model.into_iter())
-            .flat_map(|model| &model.effort_levels)
-            .filter(|level| is_t3 || level.id != T3_ONLY_EFFORT)
-            .collect();
-        let picked_effort = (picks.effort.clone())
-            .filter(|effort| effort_levels.iter().any(|level| level.id == *effort));
+        let model = match &locked_model {
+            Some(name) => (models.iter().copied())
+                .find(|model| model.provider == default_provider && model.is_named(name)),
+            None => picked_model.or(default_model),
+        };
+        let effort_levels: Vec<&EffortLevel> =
+            (model.into_iter().flat_map(|model| &model.effort_levels)).collect();
+        let level = |id: &String| effort_levels.iter().copied().find(|level| level.id == *id);
+        let picked_effort = (picks.effort.as_ref())
+            .filter(|_| locked_effort.is_none())
+            .and_then(level);
+        let effort = match &locked_effort {
+            Some(id) => level(id),
+            None => picked_effort
+                .or_else(|| model.and_then(|model| catalog.default_effort(backend, model))),
+        };
 
         // golem checks a t3 task's arguments itself.
         let foreign_arguments: &[&'static str] = match backend {
@@ -229,54 +421,36 @@ impl<'a> AgentControls<'a> {
         AgentControls {
             backend: backend.to_string(),
             is_backend_locked: expansion.backend.is_some(),
-            model: AgentSetting::new(locked_model, picked_model.map(|model| model.slug.clone())),
+            suggested_models: catalog.suggested_models(&models, default_model, picked_model),
             models,
+            model,
+            locked_model,
+            picked_model,
             effort_levels,
-            effort: AgentSetting::new(locked_effort, picked_effort),
+            effort,
+            locked_effort,
+            picked_effort,
             is_provider_locked: locked_provider.is_some(),
             unsupported_argument: (foreign_arguments.iter().copied())
                 .find(|name| argument(name).is_some()),
         }
     }
 
-    pub fn is_effort_shown(&self) -> bool {
-        self.effort.is_locked || !self.effort_levels.is_empty()
-    }
-
-    pub fn model_label(&self) -> String {
-        let Some(value) = &self.model.value else {
-            return DEFAULT_LABEL.to_string();
-        };
-        let model = self.models.iter().find(|model| model.is_named(value));
-        model.map_or(value, |model| &model.name).clone()
-    }
-
-    pub fn effort_label(&self) -> String {
-        let Some(value) = &self.effort.value else {
-            return DEFAULT_LABEL.to_string();
-        };
-        let level = self.effort_levels.iter().find(|level| level.id == *value);
-        level.map_or(value, |level| &level.label).clone()
-    }
-
     /// The backend's own arguments for the picked model and effort.
-    pub fn agent_arguments(self) -> Vec<String> {
+    pub fn agent_arguments(&self) -> Vec<String> {
         let mut arguments = Vec::new();
-        let is_codex = self.backend == BACKEND_CODEX;
-        let is_t3 = self.backend == BACKEND_T3;
-        if let Some(slug) = self.model.picked() {
-            let model = self.models.iter().find(|model| model.slug == slug);
-            if let Some(model) = model.filter(|_| is_t3 && !self.is_provider_locked) {
+        if let Some(model) = self.picked_model {
+            if self.backend == BACKEND_T3 && !self.is_provider_locked {
                 arguments.extend([board::PROVIDER_ARGUMENT.to_string(), model.provider.into()]);
             }
-            arguments.extend([board::MODEL_ARGUMENT.to_string(), slug]);
+            arguments.extend([board::MODEL_ARGUMENT.to_string(), model.slug.clone()]);
         }
-        if let Some(effort) = self.effort.picked() {
-            arguments.extend(if is_codex {
-                let assignment = format!("{CODEX_EFFORT_KEY}={effort}");
+        if let Some(effort) = self.picked_effort {
+            arguments.extend(if self.backend == BACKEND_CODEX {
+                let assignment = format!("{CODEX_EFFORT_KEY}={}", effort.id);
                 [SHORT_CONFIG_ARGUMENT.to_string(), assignment]
             } else {
-                [EFFORT_ARGUMENT.to_string(), effort]
+                [EFFORT_ARGUMENT.to_string(), effort.id.clone()]
             });
         }
         arguments
@@ -286,36 +460,48 @@ impl<'a> AgentControls<'a> {
 #[cfg(test)]
 pub mod tests {
     use super::*;
+    use crate::ledger::Task;
 
     const CLAUDE_CACHE: &str = r#"{"models": [
+        {"slug": "claude-opus-5-6", "name": "Claude Opus 5.6", "aliases": ["opus"],
+         "isDefault": true, "capabilities": {"optionDescriptors": [{"id": "effort",
+            "promptInjectedValues": ["ultrathink"], "options": [
+                {"id": "medium", "label": "Medium", "isDefault": true},
+                {"id": "high", "label": "High"}, {"id": "ultrathink", "label": "Ultrathink"}]}]}},
+        {"slug": "claude-opus-5-5", "name": "Claude Opus 5.5", "capabilities": {
+            "optionDescriptors": [{"id": "effort", "options": [
+                {"id": "medium", "label": "Medium", "isDefault": true},
+                {"id": "high", "label": "High"}]}]}},
+        {"slug": "claude-fable-5", "name": "Claude Fable 5", "isLegacy": true},
         {"slug": "claude-haiku-4-5", "name": "Claude Haiku 4.5", "capabilities": {
             "optionDescriptors": [{"id": "thinking", "type": "boolean", "label": "Thinking"}]}},
-        {"slug": "claude-opus-5-5", "name": "Claude Opus 5.5", "aliases": ["opus"],
-         "isDefault": true, "capabilities": {"optionDescriptors": [{"id": "effort", "options": [
-            {"id": "high", "label": "High"}, {"id": "max", "label": "Max"},
-            {"id": "ultrathink", "label": "Ultrathink"}]}]}},
         {"name": "No slug"}
     ]}"#;
     const CODEX_CACHE: &str = r#"{"models": [
         {"slug": "gpt-6-astra", "name": "GPT-6-Astra", "isDefault": true, "capabilities": {
             "optionDescriptors": [{"id": "reasoningEffort", "options": [
-                {"id": "high", "label": "High"}, {"id": "ultra", "label": "Ultra"}]}]}}
+                {"id": "low", "label": "Low", "isDefault": true},
+                {"id": "ultra", "label": "Ultra"}]}]}}
     ]}"#;
 
-    pub fn cached_models() -> Vec<Model> {
-        let mut models = parse_models(BACKEND_CLAUDE, "effort", CLAUDE_CACHE);
-        models.extend(parse_models(BACKEND_CODEX, "reasoningEffort", CODEX_CACHE));
-        models
+    pub fn catalog() -> ModelCatalog {
+        let [claude, codex] = &PROVIDERS;
+        let mut models = parse_models(claude, CLAUDE_CACHE);
+        models.extend(parse_models(codex, CODEX_CACHE));
+        ModelCatalog {
+            models,
+            ..ModelCatalog::default()
+        }
     }
 
     fn controls<'a>(
-        models: &'a [Model],
+        catalog: &'a ModelCatalog,
         backend: &str,
-        model: Option<&str>,
+        model: &str,
         agent_arguments: &str,
     ) -> AgentControls<'a> {
         let picks = AgentPicks {
-            model: model.map(str::to_string),
+            model: Some(model.to_string()),
             ..AgentPicks::default()
         };
         let expansion = Expansion {
@@ -324,78 +510,167 @@ pub mod tests {
                 .collect(),
             ..Expansion::default()
         };
-        AgentControls::new(&picks, backend, &expansion, models)
+        AgentControls::new(&picks, backend, &expansion, catalog)
+    }
+
+    fn slugs(models: &[&Model]) -> String {
+        let slugs: Vec<&str> = models.iter().map(|model| model.slug.as_str()).collect();
+        slugs.join(" ")
+    }
+
+    fn model_and_effort<'a>(controls: &AgentControls<'a>) -> (&'a str, &'a str) {
+        (
+            controls.model.map_or("", |model| &model.slug),
+            controls.effort.map_or("", |level| &level.id),
+        )
     }
 
     #[test]
     fn each_backend_offers_its_models_and_their_effort_levels() {
-        let models = cached_models();
-        let claude_models = "claude-haiku-4-5 claude-opus-5-5";
-        let all_models = "claude-haiku-4-5 claude-opus-5-5 gpt-6-astra";
-        for (backend, model, agent_arguments, slugs, effort_ids) in [
-            ("claude", "", "", claude_models, "high max"),
-            ("claude", "claude-haiku-4-5", "", claude_models, ""),
-            ("claude", "", "--model opus", claude_models, "high max"),
-            ("claude", "", "--model unknown", claude_models, ""),
-            ("codex", "", "", "gpt-6-astra", "high ultra"),
-            ("t3", "", "", all_models, "high max ultrathink"),
-            ("t3", "gpt-6-astra", "", all_models, "high ultra"),
-            (
-                "t3",
-                "claude-opus-5-5",
-                "--provider codex",
-                "gpt-6-astra",
-                "high ultra",
-            ),
+        let catalog = catalog();
+        let claude = "claude-opus-5-6 claude-opus-5-5 claude-fable-5 claude-haiku-4-5";
+        let all = format!("{claude} gpt-6-astra");
+        for (backend, model, agent_arguments, models, effort_ids) in [
+            ("claude", "", "", claude, "medium high"),
+            ("claude", "claude-haiku-4-5", "", claude, ""),
+            ("claude", "", "--model opus[1m]", claude, "medium high"),
+            ("claude", "", "--model unknown", claude, ""),
+            ("codex", "", "", "gpt-6-astra", "low ultra"),
+            ("t3", "", "", &all, "medium high"),
+            ("t3", "gpt-6-astra", "", &all, "low ultra"),
+            ("t3", "", "--provider codex", "gpt-6-astra", "low ultra"),
         ] {
-            let controls = controls(&models, backend, Some(model), agent_arguments);
-            let offered: Vec<&str> = (controls.models.iter())
-                .map(|model| model.slug.as_str())
-                .collect();
+            let controls = controls(&catalog, backend, model, agent_arguments);
             let levels: Vec<&str> = (controls.effort_levels.iter())
                 .map(|level| level.id.as_str())
                 .collect();
             let case = format!("{backend} {model} {agent_arguments}");
-            assert_eq!(offered.join(" "), slugs, "{case}");
+            assert_eq!(slugs(&controls.models), models, "{case}");
             assert_eq!(levels.join(" "), effort_ids, "{case}");
         }
     }
 
     #[test]
-    fn without_a_model_list_only_the_default_is_offered() {
-        for backend in BACKENDS {
-            let controls = controls(&[], backend, Some("claude-opus-5-5"), "");
-            assert!(controls.models.is_empty());
-            assert_eq!(controls.model_label(), DEFAULT_LABEL);
-            assert!(!controls.is_effort_shown());
+    fn the_backends_own_defaults_are_shown_and_not_passed() {
+        let claude_settings = serde_json::json!({
+            "model": "opus[1m]",
+            "effortLevel": "high",
+            "modelSettings": {"claude-opus-5-5": {"effortLevel": "medium"}},
+        });
+        let codex_config = "model_reasoning_effort = \"ultra\"".parse().unwrap();
+        let t3_settings = serde_json::json!({"defaultModelSelection": {
+            "instanceId": "claudeAgent",
+            "model": "claude-opus-5-5",
+            "options": [{"id": "effort", "value": "high"}],
+        }});
+        let configured = ModelCatalog {
+            defaults: vec![
+                claude_defaults(&claude_settings),
+                codex_defaults(&codex_config),
+                t3_defaults(&t3_settings).unwrap(),
+            ],
+            ..catalog()
+        };
+        for (catalog, backend, model, expected) in [
+            (&catalog(), "claude", "", ("claude-opus-5-6", "medium")),
+            (&configured, "claude", "", ("claude-opus-5-6", "high")),
+            (
+                &configured,
+                "claude",
+                "claude-opus-5-5",
+                ("claude-opus-5-5", "medium"),
+            ),
+            (&configured, "codex", "", ("gpt-6-astra", "ultra")),
+            (&configured, "t3", "", ("claude-opus-5-5", "high")),
+            (
+                &configured,
+                "t3",
+                "claude-opus-5-6",
+                ("claude-opus-5-6", "medium"),
+            ),
+            (&configured, "t3", "gpt-6-astra", ("gpt-6-astra", "low")),
+        ] {
+            let controls = controls(catalog, backend, model, "");
+            assert_eq!(model_and_effort(&controls), expected, "{backend} {model}");
+            assert!(controls.picked_effort.is_none());
+            assert_eq!(controls.picked_model.is_none(), model.is_empty());
+        }
+    }
+
+    #[test]
+    fn default_recent_starred_then_current_models_are_suggested() {
+        let task = |model: &str, started_at: &str| Task {
+            model: Some(model.to_string()),
+            started_at: Some(started_at.to_string()),
+            ..Task::default()
+        };
+        let tasks = Tasks::from([
+            ("a".into(), task("gpt-6-astra", "2026-01-01T00:00:00Z")),
+            ("b".into(), task("claude-opus-5-5", "2026-01-02T00:00:00Z")),
+            ("c".into(), task("claude-opus-5-6", "2026-01-03T00:00:00Z")),
+        ]);
+        let used = ModelCatalog {
+            recent: recent_models(&tasks),
+            starred: vec!["claude-fable-5".to_string()],
+            ..catalog()
+        };
+        for (catalog, backend, picked, expected) in [
+            (
+                &used,
+                "t3",
+                "",
+                "claude-opus-5-6 claude-opus-5-5 gpt-6-astra",
+            ),
+            (
+                &used,
+                "claude",
+                "",
+                "claude-opus-5-6 claude-opus-5-5 claude-fable-5",
+            ),
+            (
+                &used,
+                "claude",
+                "claude-haiku-4-5",
+                "claude-opus-5-6 claude-opus-5-5 claude-haiku-4-5",
+            ),
+            (
+                &catalog(),
+                "claude",
+                "",
+                "claude-opus-5-6 claude-opus-5-5 claude-haiku-4-5",
+            ),
+        ] {
+            let controls = controls(catalog, backend, picked, "");
+            assert_eq!(slugs(&controls.suggested_models), expected);
         }
     }
 
     #[test]
     fn alias_arguments_lock_the_model_and_effort() {
-        let models = cached_models();
-        let cases = [
+        let catalog = catalog();
+        for (backend, agent_arguments, model, effort) in [
             (
                 "claude",
-                "--model opus --effort=max",
-                "Claude Opus 5.5",
-                "Max",
+                "--model opus --effort=high",
+                Some("opus"),
+                Some("high"),
             ),
-            ("t3", "--effort high", DEFAULT_LABEL, "High"),
-            ("codex", "-m gpt-6-astra", "GPT-6-Astra", DEFAULT_LABEL),
+            ("t3", "--effort high", None, Some("high")),
+            ("codex", "-m gpt-6-astra", Some("gpt-6-astra"), None),
             (
                 "codex",
                 "-c model=\"new\" --config=model_reasoning_effort=ultra",
-                "new",
-                "ultra",
+                Some("new"),
+                Some("ultra"),
             ),
-        ];
-        for (backend, agent_arguments, model_label, effort_label) in cases {
-            let controls = controls(&models, backend, None, agent_arguments);
-            assert_eq!(controls.model_label(), model_label, "{agent_arguments}");
-            assert_eq!(controls.effort_label(), effort_label, "{agent_arguments}");
-            assert_eq!(controls.model.is_locked, model_label != DEFAULT_LABEL);
-            assert_eq!(controls.effort.is_locked, effort_label != DEFAULT_LABEL);
+        ] {
+            let controls = controls(&catalog, backend, "", agent_arguments);
+            assert_eq!(controls.locked_model.as_deref(), model, "{agent_arguments}");
+            assert_eq!(
+                controls.locked_effort.as_deref(),
+                effort,
+                "{agent_arguments}"
+            );
             assert!(controls.agent_arguments().is_empty());
         }
     }

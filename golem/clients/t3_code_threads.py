@@ -29,14 +29,16 @@ def ensure_thread(
     if is_present:
         return
     driver = t3_code.INSTANCE_IDS[task["backend"]]
+    model = t3_code.default_model(driver)
     command = t3_code.thread_create_command(
         origin,
         token,
         task,
         thread_id,
         t3_code.thread_instance_id(driver, instance),
-        t3_code.default_model(driver),
+        model,
         task_id=task_id,
+        model_options=t3_code.model_options(driver, model, None),
     )
     command["importedNativeThread"] = {
         "ref": {"driver": driver, "nativeId": conversation_id, "strength": "strong"}
