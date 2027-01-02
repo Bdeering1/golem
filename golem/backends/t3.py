@@ -1,10 +1,11 @@
 import json
+import os
 import subprocess
 import tempfile
 import time
 import uuid
 from contextlib import suppress
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, cast, overload
 
@@ -14,7 +15,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 from golem import accounts, ledger, progress_log, t3_code, task_processes
-from golem.backends import claude, codex, common
+from golem.backends import antigravity, claude, codex, common
 from golem.worktrees import task_directories
 
 NAME: str = "T3 Code"
@@ -40,6 +41,7 @@ SESSION_STOPPED_REASON = "T3 Code stopped the session before its subagents finis
 THREAD_MISSING_REASON = "the T3 Code thread no longer exists"
 NO_RUN_REASON = "the T3 Code thread has no run"
 USAGE_LIMIT_FAILURE_CLASS = "usage_limit"
+USED_UP_REASON = "the Antigravity usage limit was reached"
 LOST_WATCH_OUTCOME = common.RunOutcome(1, None, is_usage_limit=False, is_watch_lost=True)
 
 
@@ -48,6 +50,14 @@ class ThreadArguments:
     provider: str
     model: str | None
     effort: str | None
+
+    @property
+    def driver(self) -> str:
+        return t3_code.INSTANCE_IDS[self.provider]
+
+    @property
+    def model_or_default(self) -> str:
+        return self.model or t3_code.default_model(self.driver)
 
 
 def thread_arguments(agent_args: list[str]) -> ThreadArguments:
@@ -64,7 +74,10 @@ def thread_arguments(agent_args: list[str]) -> ThreadArguments:
         values[name] = value
     provider = values.get(PROVIDER_ARGUMENT, ledger.BACKEND_CLAUDE)
     if provider not in t3_code.INSTANCE_IDS:
-        raise SystemExit(f"golem: {PROVIDER_ARGUMENT} must be claude or codex, got: {provider}")
+        raise SystemExit(
+            f"golem: {PROVIDER_ARGUMENT} must be one of {', '.join(t3_code.INSTANCE_IDS)}, "
+            f"got: {provider}"
+        )
     return ThreadArguments(provider, values.get(MODEL_ARGUMENT), values.get(EFFORT_ARGUMENT))
 
 
@@ -72,13 +85,30 @@ def provider_id(agent_args: list[str]) -> str:
     return thread_arguments(agent_args).provider
 
 
+def requested_model(agent_args: list[str]) -> str:
+    arguments = thread_arguments(agent_args)
+    return t3_code.model_slug(arguments.driver, arguments.model_or_default)
+
+
+def is_antigravity_task(task: ledger.Task) -> bool:
+    return (
+        task["backend"] == ledger.BACKEND_T3
+        and provider_id(task["agent_args"]) == ledger.BACKEND_ANTIGRAVITY
+    )
+
+
+def antigravity_usage_pool(
+    agent_args: list[str], recorded_model: str | None
+) -> antigravity.UsagePool:
+    return antigravity.model_usage_pool(recorded_model or requested_model(agent_args))
+
+
 def validate_run_arguments(agent_args: list[str]) -> None:
     arguments = thread_arguments(agent_args)
     if arguments.effort is None:
         return
-    driver = t3_code.INSTANCE_IDS[arguments.provider]
-    model = arguments.model or t3_code.default_model(driver)
-    levels = t3_code.effort_levels(driver, model)
+    model = arguments.model_or_default
+    levels = t3_code.effort_levels(arguments.driver, model)
     if levels is None or arguments.effort in levels:
         return
     if not levels:
@@ -123,8 +153,11 @@ def transcript_paths(task: ledger.Task) -> list[Path]:
     native_session_id = task.get("native_session_id")
     if native_session_id is None:
         return []
-    if provider_id(task["agent_args"]) == ledger.BACKEND_CLAUDE:
+    provider = provider_id(task["agent_args"])
+    if provider == ledger.BACKEND_CLAUDE:
         return claude.session_transcript_paths(native_session_id)
+    if provider == ledger.BACKEND_ANTIGRAVITY:
+        return t3_code.antigravity_transcript_paths(native_session_id)
     return codex.session_transcript_paths(task, native_session_id)
 
 
@@ -137,8 +170,8 @@ def create_thread(
     instance: t3_code.ClaudeInstance | None,
 ) -> None:
     arguments = thread_arguments(task["agent_args"])
-    driver = t3_code.INSTANCE_IDS[arguments.provider]
-    model = arguments.model or t3_code.default_model(driver)
+    driver = arguments.driver
+    model = arguments.model_or_default
     t3_code.dispatch_command(
         origin,
         token,
@@ -154,6 +187,10 @@ def create_thread(
         ),
     )
     common.record_session_field(task_id, task["session_id"], "t3_code_thread_id", thread_id)
+    if arguments.provider == ledger.BACKEND_ANTIGRAVITY:
+        # T3 Code's Antigravity turns don't say which model they ran on.
+        slug = t3_code.model_slug(driver, model)
+        common.record_session_field(task_id, task["session_id"], "model", slug)
 
 
 def turn_item_progress(item: ledger.JsonObject) -> str | None:
@@ -325,6 +362,8 @@ class ThreadWatcher:
         return cast("ledger.JsonObject", failure) if isinstance(failure, dict) else {}
 
     def disable_auto_resume(self) -> None:
+        if self.last_failure().get("class") != USAGE_LIMIT_FAILURE_CLASS:
+            return
         # golem resumes the thread itself, so T3 Code's auto-resume would send a second turn.
         limit_recovery = {
             "runId": self.last_failed_error().get("runId"),
@@ -659,6 +698,33 @@ def wait_for_quiet_thread(
         projection = watcher.poll()
 
 
+def usage_checked_outcome(outcome: common.RunOutcome, watcher: ThreadWatcher) -> common.RunOutcome:
+    """Turn an Antigravity task's failure into a usage limit when its pool is used up."""
+    if (
+        outcome.returncode == 0
+        or outcome.is_watch_lost
+        or outcome.stop_reason is not None
+        or outcome.reset_time is not None
+    ):
+        return outcome
+    task = ledger.load_tasks().get(watcher.task_id)
+    if task is None or not watcher.is_task_running() or not is_antigravity_task(task):
+        return outcome
+    try:
+        pool = antigravity_usage_pool(task["agent_args"], task.get("model"))
+        reset_time = pool.used_up_reset_time(os.environ.copy())
+    except SystemExit as error:
+        return replace(outcome, result="\n\n".join(filter(None, [outcome.result, str(error)])))
+    if reset_time is None:
+        return outcome
+    return replace(
+        outcome,
+        result=outcome.result or USED_UP_REASON,
+        is_usage_limit=True,
+        reset_time=reset_time,
+    )
+
+
 def failed_outcome(message: str) -> common.RunOutcome:
     return common.RunOutcome(1, message, is_usage_limit=False)
 
@@ -712,6 +778,9 @@ def run(
         is_thread_readable = first_projection is not None or t3_code.is_running()
         if is_thread_readable and returncode != EXIT_WAITING_FOR_ANSWER:
             outcome = wait_for_quiet_thread(outcome, watcher, first_projection)
+        # A resumed task only tells the agent to continue, so T3 Code must have the prompt.
+        if watcher.run_id is not None:
+            outcome = usage_checked_outcome(outcome, watcher)
     if outcome.is_usage_limit:
         watcher.disable_auto_resume()
     return outcome
@@ -769,7 +838,8 @@ def answered_thread_outcome(watcher: ThreadWatcher) -> common.RunOutcome | None:
         projection = watcher.poll()
     if projection is None or not mark_answered_task_running(watcher.task_id, watcher.session_id):
         return None
-    return wait_for_quiet_thread(None, watcher, projection)
+    outcome = wait_for_quiet_thread(None, watcher, projection)
+    return None if outcome is None else usage_checked_outcome(outcome, watcher)
 
 
 def running_thread_outcome(watcher: ThreadWatcher) -> common.RunOutcome | None:
@@ -780,7 +850,8 @@ def running_thread_outcome(watcher: ThreadWatcher) -> common.RunOutcome | None:
         return LOST_WATCH_OUTCOME
     if t3_code.latest_run_not_cancelled_before_start(projection) is None:
         return failed_outcome(NO_RUN_REASON)
-    return wait_for_quiet_thread(None, watcher, projection)
+    outcome = wait_for_quiet_thread(None, watcher, projection)
+    return None if outcome is None else usage_checked_outcome(outcome, watcher)
 
 
 def watch_waiting_thread(task_id: str, task: ledger.Task) -> common.RunOutcome | None:

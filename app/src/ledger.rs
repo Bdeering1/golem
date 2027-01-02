@@ -12,6 +12,7 @@ pub const BACKEND_CODEX: &str = "codex";
 pub const BACKEND_T3: &str = "t3";
 /// The provider golem runs a t3 task on when its agent flags give no `--provider`.
 pub const DEFAULT_T3_PROVIDER: &str = BACKEND_CLAUDE;
+pub const PROVIDER_ANTIGRAVITY: &str = "antigravity";
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "lowercase")]

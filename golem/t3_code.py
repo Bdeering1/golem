@@ -24,10 +24,22 @@ APP_BUNDLE_ID = "com.t3tools.t3code"
 APP_START_TIMEOUT_SECONDS = 60
 APP_START_POLL_SECONDS = 0.5
 NETWORK_TIMEOUT_SECONDS = 30
-INSTANCE_IDS = {ledger.BACKEND_CLAUDE: "claudeAgent", ledger.BACKEND_CODEX: "codex"}
-DEFAULT_MODELS = {"claudeAgent": "claude-opus-5-5", "codex": "gpt-6-astra"}
+INSTANCE_IDS = {
+    ledger.BACKEND_CLAUDE: "claudeAgent",
+    ledger.BACKEND_CODEX: "codex",
+    ledger.BACKEND_ANTIGRAVITY: "antigravity",
+}
+DEFAULT_MODELS = {
+    "claudeAgent": "claude-opus-5-5",
+    "codex": "gpt-6-astra",
+    "antigravity": "gemini-4-neon",
+}
 THREAD_MISSING_MESSAGE = "is no longer available"
-EFFORT_OPTION_IDS = {"claudeAgent": "effort", "codex": "reasoningEffort"}
+EFFORT_OPTION_IDS = {
+    "claudeAgent": "effort",
+    "codex": "reasoningEffort",
+    "antigravity": "thinking_level",
+}
 SETTLE_RACE_MESSAGE = "The thread received another run before settlement."
 CANCELLED_RUN_STATUS = "cancelled"
 SETTLE_BLOCKING_FIELDS = (
@@ -377,6 +389,11 @@ def cached_model(driver: str, name: str) -> ledger.JsonObject | None:
     )
 
 
+def model_slug(driver: str, name: str) -> str:
+    slug = (cached_model(driver, name) or {}).get("slug")
+    return slug if isinstance(slug, str) else name
+
+
 def default_selection(driver: str) -> ledger.JsonObject:
     """The model and options T3 Code starts new threads with, when they're for this driver."""
     settings = ledger.load_json(t3_home() / "userdata" / "settings.json")
@@ -408,8 +425,7 @@ def effort_levels(driver: str, model: str) -> list[str] | None:
 
 def model_options(driver: str, model: str, effort: str | None) -> list[ledger.JsonObject]:
     selection = default_selection(driver)
-    slug = (cached_model(driver, model) or {}).get("slug", model)
-    is_default = selection.get("model") == slug
+    is_default = selection.get("model") == model_slug(driver, model)
     options = json_objects(selection.get("options")) if is_default else []
     if effort is None:
         return options
@@ -418,6 +434,15 @@ def model_options(driver: str, model: str, effort: str | None) -> list[ledger.Js
         *(option for option in options if option.get("id") != effort_id),
         {"id": effort_id, "value": effort},
     ]
+
+
+def antigravity_transcript_paths(native_session_id: str) -> list[Path]:
+    # T3 Code gives each Antigravity instance its own folder, named by a hash of its ID.
+    instances_path = t3_home() / "userdata" / "providers" / "antigravity"
+    conversation_path = f"*/antigravity-acp/brain/{native_session_id}"
+    return list(
+        instances_path.glob(f"{conversation_path}/.system_generated/logs/transcript_full.jsonl")
+    )
 
 
 def worktree_and_branch(task: ledger.Task, root: str) -> tuple[str | None, str | None]:

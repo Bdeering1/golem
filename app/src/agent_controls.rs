@@ -10,12 +10,15 @@ use serde_json::Value;
 use crate::alias::Expansion;
 use crate::board;
 use crate::golem_cli;
-use crate::ledger::{self, BACKEND_CLAUDE, BACKEND_CODEX, BACKEND_T3, DEFAULT_T3_PROVIDER, Tasks};
+use crate::ledger::{
+    self, BACKEND_CLAUDE, BACKEND_CODEX, BACKEND_T3, DEFAULT_T3_PROVIDER, PROVIDER_ANTIGRAVITY,
+    Tasks,
+};
 
 pub const BACKENDS: [&str; 3] = [BACKEND_CLAUDE, BACKEND_CODEX, BACKEND_T3];
 /// What fits on the model row beside the button for the full list.
 const SUGGESTED_MODEL_LIMIT: usize = 3;
-const MODEL_BRANDS: [&str; 2] = ["Claude ", "GPT-"];
+const MODEL_BRANDS: [&str; 3] = ["Claude ", "GPT-", "Gemini "];
 const SHORT_MODEL_ARGUMENT: &str = "-m";
 const EFFORT_ARGUMENT: &str = "--effort";
 const CONFIG_ARGUMENT: &str = "--config";
@@ -31,7 +34,7 @@ struct Provider {
     effort_option_id: &'static str,
 }
 
-const PROVIDERS: [Provider; 2] = [
+const PROVIDERS: [Provider; 3] = [
     Provider {
         name: BACKEND_CLAUDE,
         driver: "claudeAgent",
@@ -42,10 +45,18 @@ const PROVIDERS: [Provider; 2] = [
         driver: "codex",
         effort_option_id: "reasoningEffort",
     },
+    Provider {
+        name: PROVIDER_ANTIGRAVITY,
+        driver: "antigravity",
+        effort_option_id: "thinking_level",
+    },
 ];
 
+/// A provider and its model's slug, since two providers can offer the same slug.
+pub type ModelId = (&'static str, String);
+
 pub struct Model {
-    provider: &'static str,
+    pub provider: &'static str,
     pub slug: String,
     pub name: String,
     aliases: Vec<String>,
@@ -92,6 +103,7 @@ struct OptionDescriptor {
     id: String,
     #[serde(default)]
     options: Vec<EffortLevel>,
+    current_value: Option<Value>,
     /// Levels that only work as a keyword in the prompt, such as Ultrathink.
     #[serde(default)]
     prompt_injected_values: Vec<String>,
@@ -108,6 +120,13 @@ fn parse_models(provider: &Provider, text: &str) -> Vec<Model> {
             let effort_levels = effort_option.map_or(Vec::new(), |option| {
                 let mut levels = option.options;
                 levels.retain(|level| !option.prompt_injected_values.contains(&level.id));
+                // Antigravity's models give their default only as the current value.
+                if !levels.iter().any(|level| level.is_default) {
+                    let current = option.current_value.as_ref().and_then(Value::as_str);
+                    for level in &mut levels {
+                        level.is_default = current == Some(&level.id);
+                    }
+                }
                 levels
             });
             Model {
@@ -123,6 +142,10 @@ fn parse_models(provider: &Provider, text: &str) -> Vec<Model> {
 }
 
 impl Model {
+    pub fn id(&self) -> ModelId {
+        (self.provider, self.slug.clone())
+    }
+
     /// Whether the name is this model's, ignoring a context size such as `opus[1m]`.
     fn is_named(&self, name: &str) -> bool {
         let name = name.split('[').next().unwrap_or(name);
@@ -187,13 +210,17 @@ fn codex_defaults(config: &toml::Table) -> Defaults {
     }
 }
 
+/// The provider of one of T3 Code's provider instances, such as an added Claude account.
+fn instance_provider(settings: &Value, instance_id: &str) -> Option<&'static Provider> {
+    let driver = &settings["providerInstances"][instance_id]["driver"];
+    let driver = driver.as_str().unwrap_or(instance_id);
+    PROVIDERS.iter().find(|provider| provider.driver == driver)
+}
+
 /// golem applies T3 Code's default effort only to its default model.
 fn t3_defaults(settings: &Value) -> Option<Defaults> {
     let selection = &settings["defaultModelSelection"];
-    let instance_id = selection["instanceId"].as_str()?;
-    let driver = &settings["providerInstances"][instance_id]["driver"];
-    let driver = driver.as_str().unwrap_or(instance_id);
-    let provider = (PROVIDERS.iter()).find(|provider| provider.driver == driver)?;
+    let provider = instance_provider(settings, selection["instanceId"].as_str()?)?;
     let model = string(&selection["model"])?;
     let mut options = selection["options"].as_array().into_iter().flatten();
     let effort = options
@@ -214,10 +241,10 @@ pub struct ModelCatalog {
     /// Empty when T3 Code isn't installed.
     models: Vec<Model>,
     defaults: Vec<Defaults>,
-    /// The slugs of the models tasks ran on, latest first.
-    recent: Vec<String>,
-    /// The slugs of the models starred in T3 Code.
-    starred: Vec<String>,
+    /// The providers and names of the models tasks ran on, latest first.
+    recent: Vec<(String, String)>,
+    /// The providers and names of the models starred in T3 Code.
+    starred: Vec<(String, String)>,
 }
 
 fn read_json(path: &Path) -> Value {
@@ -225,13 +252,30 @@ fn read_json(path: &Path) -> Value {
     serde_json::from_str(&text).unwrap_or_default()
 }
 
-fn recent_models(tasks: &Tasks) -> Vec<String> {
+fn recent_models(tasks: &Tasks) -> Vec<(String, String)> {
     let mut tasks: Vec<_> = (tasks.values())
-        .filter_map(|task| Some((task.started_at.as_deref()?, board::task_model(task)?)))
+        .filter_map(|task| {
+            let model = board::task_model(task)?;
+            Some((
+                task.started_at.as_deref()?,
+                board::task_provider(task),
+                model,
+            ))
+        })
         .collect();
-    tasks.sort_by_key(|(started_at, _)| std::cmp::Reverse(*started_at));
+    tasks.sort_by_key(|(started_at, ..)| std::cmp::Reverse(*started_at));
     (tasks.into_iter())
-        .map(|(_, model)| model.to_string())
+        .map(|(_, provider, model)| (provider.to_string(), model.to_string()))
+        .collect()
+}
+
+fn starred_models(t3_settings: &Value) -> Vec<(String, String)> {
+    let favorites = t3_settings["favorites"].as_array().into_iter().flatten();
+    favorites
+        .filter_map(|favorite| {
+            let provider = instance_provider(t3_settings, favorite["provider"].as_str()?)?;
+            Some((provider.name.to_string(), string(&favorite["model"])?))
+        })
         .collect()
 }
 
@@ -260,9 +304,7 @@ impl ModelCatalog {
             .chain(t3_defaults(&t3_settings))
             .collect(),
             recent: recent_models(tasks),
-            starred: (t3_settings["favorites"].as_array().into_iter().flatten())
-                .filter_map(|favorite| string(&favorite["model"]))
-                .collect(),
+            starred: starred_models(&t3_settings),
         }
     }
 
@@ -298,12 +340,14 @@ impl ModelCatalog {
     ) -> Vec<&'a Model> {
         // T3 Code lists the versions of a model newest first.
         let latest_of = |model: &Model| offered.iter().copied().find(|m| m.is_same_type(model));
-        let preferred = (self.recent.iter().chain(&self.starred))
-            .filter_map(|name| offered.iter().copied().find(|model| model.is_named(name)));
+        let preferred = (self.recent.iter().chain(&self.starred)).filter_map(|(provider, name)| {
+            let is_model = |model: &&Model| model.provider == provider && model.is_named(name);
+            offered.iter().copied().find(is_model)
+        });
         let latest = (preferred.chain(offered.iter().copied())).filter_map(latest_of);
         let mut listed: Vec<&Model> = Vec::new();
         for model in default.into_iter().chain(latest).chain(picked) {
-            if !listed.iter().any(|other| other.slug == model.slug) {
+            if !listed.iter().any(|other| other.id() == model.id()) {
                 listed.push(model);
             }
         }
@@ -315,7 +359,7 @@ impl ModelCatalog {
 fn suggested_models<'a>(listed: &[&'a Model], picked: Option<&'a Model>) -> Vec<&'a Model> {
     let mut suggested: Vec<&Model> = listed.iter().copied().take(SUGGESTED_MODEL_LIMIT).collect();
     if let Some(picked) = picked
-        && !suggested.iter().any(|model| model.slug == picked.slug)
+        && !suggested.iter().any(|model| model.id() == picked.id())
     {
         suggested.pop();
         suggested.push(picked);
@@ -327,7 +371,7 @@ fn suggested_models<'a>(listed: &[&'a Model], picked: Option<&'a Model>) -> Vec<
 #[derive(Default)]
 pub struct AgentPicks {
     pub backend: Option<String>,
-    pub model: Option<String>,
+    pub model: Option<ModelId>,
     pub effort: Option<String>,
 }
 
@@ -405,7 +449,7 @@ impl<'a> AgentControls<'a> {
             .collect();
         let default_model = catalog.default_model(backend, default_provider);
         let picked_model = (models.iter().copied())
-            .find(|model| locked_model.is_none() && picks.model.as_ref() == Some(&model.slug));
+            .find(|model| locked_model.is_none() && picks.model == Some(model.id()));
         let model = match &locked_model {
             Some(name) => (models.iter().copied())
                 .find(|model| model.provider == default_provider && model.is_named(name)),
@@ -452,6 +496,19 @@ impl<'a> AgentControls<'a> {
             is_provider_locked: locked_provider.is_some(),
             unsupported_argument: (foreign_arguments.iter().copied())
                 .find(|name| argument(name).is_some()),
+        }
+    }
+
+    /// The model's short name, with its provider when another provider offers the same model.
+    pub fn model_label(&self, model: &Model) -> String {
+        let is_shared = (self.models.iter()).any(|other| {
+            other.provider != model.provider
+                && (other.slug == model.slug || other.name == model.name)
+        });
+        if is_shared {
+            format!("{} ({})", model.short_name(), model.provider)
+        } else {
+            model.short_name().to_string()
         }
     }
 
@@ -508,10 +565,18 @@ pub mod tests {
         {"slug": "gpt-5-astra", "name": "GPT-5-Astra"}
     ]}"#;
 
+    const ANTIGRAVITY_CACHE: &str = r#"{"models": [
+        {"slug": "gemini-4-neon", "name": "Gemini Neon", "isDefault": true, "capabilities": {
+            "optionDescriptors": [{"id": "thinking_level", "currentValue": "high", "options": [
+                {"id": "low", "label": "Low"}, {"id": "high", "label": "High"}]}]}},
+        {"slug": "claude-opus-5-5", "name": "Claude Opus 5.5"}
+    ]}"#;
+
     pub fn catalog() -> ModelCatalog {
-        let [claude, codex] = &PROVIDERS;
+        let [claude, codex, antigravity] = &PROVIDERS;
         let mut models = parse_models(claude, CLAUDE_CACHE);
         models.extend(parse_models(codex, CODEX_CACHE));
+        models.extend(parse_models(antigravity, ANTIGRAVITY_CACHE));
         ModelCatalog {
             models,
             ..ModelCatalog::default()
@@ -525,7 +590,9 @@ pub mod tests {
         agent_arguments: &str,
     ) -> AgentControls<'a> {
         let picks = AgentPicks {
-            model: Some(model.to_string()),
+            model: (catalog.models.iter())
+                .find(|offered| offered.slug == model)
+                .map(Model::id),
             ..AgentPicks::default()
         };
         let expansion = Expansion {
@@ -554,7 +621,8 @@ pub mod tests {
         let catalog = catalog();
         let claude = "claude-opus-5-6 claude-opus-5-5 claude-fable-5 claude-haiku-4-5";
         let codex = "gpt-6-astra gpt-5-astra";
-        let all = format!("{claude} {codex}");
+        let antigravity = "gemini-4-neon claude-opus-5-5";
+        let all = format!("{claude} {codex} {antigravity}");
         for (backend, model, agent_arguments, models, effort_ids) in [
             ("claude", "", "", claude, "medium high"),
             ("claude", "claude-haiku-4-5", "", claude, ""),
@@ -564,6 +632,7 @@ pub mod tests {
             ("t3", "", "", &all, "medium high"),
             ("t3", "gpt-6-astra", "", &all, "low ultra"),
             ("t3", "", "--provider codex", codex, "low ultra"),
+            ("t3", "", "--provider antigravity", antigravity, "low high"),
         ] {
             let controls = controls(&catalog, backend, model, agent_arguments);
             let levels: Vec<&str> = (controls.effort_levels.iter())
@@ -614,6 +683,12 @@ pub mod tests {
                 ("claude-opus-5-6", "medium"),
             ),
             (&configured, "t3", "gpt-6-astra", ("gpt-6-astra", "low")),
+            (
+                &configured,
+                "t3",
+                "gemini-4-neon",
+                ("gemini-4-neon", "high"),
+            ),
         ] {
             let controls = controls(catalog, backend, model, "");
             assert_eq!(model_and_effort(&controls), expected, "{backend} {model}");
@@ -624,18 +699,27 @@ pub mod tests {
 
     #[test]
     fn latest_of_each_type_is_listed_after_the_default_with_used_types_first() {
-        let task = |model: &str, started_at: &str| Task {
+        let task = |backend: &str, model: &str, started_at: &str| Task {
+            backend: backend.to_string(),
             model: Some(model.to_string()),
             started_at: Some(started_at.to_string()),
             ..Task::default()
         };
         let tasks = Tasks::from([
-            ("a".into(), task("claude-opus-5-5", "2026-01-01T00:00:00Z")),
-            ("b".into(), task("gpt-6-astra", "2026-01-02T00:00:00Z")),
+            (
+                "a".into(),
+                task("claude", "claude-opus-5-5", "2026-01-01T00:00:00Z"),
+            ),
+            (
+                "b".into(),
+                task("codex", "gpt-6-astra", "2026-01-02T00:00:00Z"),
+            ),
         ]);
         let used = ModelCatalog {
             recent: recent_models(&tasks),
-            starred: vec!["claude-haiku-4-5".to_string()],
+            starred: starred_models(&serde_json::json!({"favorites": [
+                {"provider": "claudeAgent", "model": "claude-haiku-4-5"},
+            ]})),
             ..catalog()
         };
         let older_default = ModelCatalog {
@@ -649,7 +733,8 @@ pub mod tests {
                 &used,
                 "t3",
                 "",
-                "claude-opus-5-6 gpt-6-astra claude-haiku-4-5 claude-fable-5",
+                "claude-opus-5-6 gpt-6-astra claude-haiku-4-5 claude-fable-5 gemini-4-neon \
+                 claude-opus-5-5",
                 "claude-opus-5-6 gpt-6-astra claude-haiku-4-5",
             ),
             (

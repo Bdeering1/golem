@@ -88,7 +88,11 @@ def validated_reset_time(reset_time: datetime) -> datetime:
     return reset_time
 
 
-def usage_window_request_error(command: list[str], environment: dict[str, str]) -> str | None:
+def usage_window_request_error(
+    command: list[str],
+    environment: dict[str, str],
+    timeout_seconds: int = USAGE_TIMEOUT_SECONDS,
+) -> str | None:
     with tempfile.TemporaryDirectory() as directory:
         try:
             result = subprocess.run(
@@ -99,13 +103,13 @@ def usage_window_request_error(command: list[str], environment: dict[str, str]) 
                 capture_output=True,
                 encoding="utf-8",
                 errors="replace",
-                timeout=USAGE_TIMEOUT_SECONDS,
+                timeout=timeout_seconds,
                 check=False,
             )
         except OSError as error:
             return str(error)
         except subprocess.TimeoutExpired:
-            return f"{command[0]} timed out after {USAGE_TIMEOUT_SECONDS}s"
+            return f"{command[0]} timed out after {timeout_seconds}s"
     if result.returncode == 0:
         return None
     output_lines = (result.stderr.strip() or result.stdout.strip()).splitlines()

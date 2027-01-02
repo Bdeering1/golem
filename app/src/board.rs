@@ -1289,13 +1289,16 @@ fn t3_provider(task: &Task) -> &str {
     agent_argument_value(&task.agent_args, PROVIDER_ARGUMENT).unwrap_or(DEFAULT_T3_PROVIDER)
 }
 
+/// Whose models the task runs on, which a t3 task's agent flags pick.
+pub fn task_provider(task: &Task) -> &str {
+    match task.backend.as_str() {
+        BACKEND_T3 => t3_provider(task),
+        backend => backend,
+    }
+}
+
 fn account_text(task: &Task, account_emails: &AccountEmails) -> String {
-    let is_claude = match task.backend.as_str() {
-        BACKEND_CLAUDE => true,
-        BACKEND_T3 => t3_provider(task) == BACKEND_CLAUDE,
-        _ => false,
-    };
-    if !is_claude {
+    if task_provider(task) != BACKEND_CLAUDE {
         return String::new();
     }
     let Some(number) = task.account else {

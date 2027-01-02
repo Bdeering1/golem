@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use crate::agent_controls::{AgentControls, AgentPicks, BACKENDS, Model, ModelCatalog};
+use crate::agent_controls::{AgentControls, AgentPicks, BACKENDS, Model, ModelCatalog, ModelId};
 use crate::alias::{self, Alias, AliasTiming, Expansion, GolemConfig};
 use crate::board;
 use crate::ledger::Tasks;
@@ -263,7 +263,7 @@ impl NewTask {
     /// Forgets the picked model and effort when the controls no longer offer them.
     fn drop_unoffered_picks(&mut self) {
         let controls = self.agent_controls();
-        let model = controls.picked_model.map(|model| model.slug.clone());
+        let model = controls.picked_model.map(Model::id);
         let effort = controls.picked_effort.map(|level| level.id.clone());
         self.agent_picks.model = model;
         self.agent_picks.effort = effort;
@@ -280,8 +280,8 @@ impl NewTask {
         self.pick_backend(wrapped_index(index.unwrap_or(0), delta, BACKENDS.len()));
     }
 
-    fn set_model(&mut self, slug: String) {
-        self.agent_picks.model = Some(slug);
+    fn set_model(&mut self, model_id: ModelId) {
+        self.agent_picks.model = Some(model_id);
         self.drop_unoffered_picks();
     }
 
@@ -290,8 +290,8 @@ impl NewTask {
         let controls = self.agent_controls();
         match controls.suggested_models.get(index) {
             Some(model) => {
-                let slug = model.slug.clone();
-                self.set_model(slug);
+                let model_id = model.id();
+                self.set_model(model_id);
             }
             None => self.open_model_picker(),
         }
@@ -299,8 +299,9 @@ impl NewTask {
 
     pub fn move_model(&mut self, delta: isize) {
         let controls = self.agent_controls();
-        let slug = controls.model.map(|model| &model.slug);
-        let index = (controls.suggested_models.iter()).position(|model| Some(&model.slug) == slug);
+        let model_id = controls.model.map(Model::id);
+        let index =
+            (controls.suggested_models.iter()).position(|model| Some(model.id()) == model_id);
         let count = controls.suggested_models.len();
         self.pick_suggested_model(next_index(index, delta, count));
     }
@@ -328,14 +329,16 @@ impl NewTask {
         }
         let is_match = |text: &str| text.to_lowercase().contains(&query);
         (controls.models.into_iter())
-            .filter(|model| is_match(&model.name) || is_match(&model.slug))
+            .filter(|model| {
+                is_match(&model.name) || is_match(&model.slug) || is_match(model.provider)
+            })
             .collect()
     }
 
     pub fn open_model_picker(&mut self) {
         self.model_picker = None;
-        let slug = self.agent_controls().model.map(|model| &model.slug);
-        let index = (self.model_matches().iter()).position(|model| Some(&model.slug) == slug);
+        let model_id = self.agent_controls().model.map(Model::id);
+        let index = (self.model_matches().iter()).position(|model| Some(model.id()) == model_id);
         self.model_picker = Some(Picker {
             index: index.unwrap_or(0),
             ..Picker::default()
@@ -344,11 +347,11 @@ impl NewTask {
 
     /// Picks the model in this row of the picker, if the search left any.
     pub fn pick_model(&mut self, index: usize) {
-        let Some(slug) = (self.model_matches().get(index)).map(|model| model.slug.clone()) else {
+        let Some(model_id) = (self.model_matches().get(index)).map(|model| model.id()) else {
             return;
         };
         self.model_picker = None;
-        self.set_model(slug);
+        self.set_model(model_id);
     }
 
     // ---- fields -----------------------------------------------------------------------------
@@ -736,6 +739,29 @@ mod tests {
             pick_effort(&mut new_task, effort);
             assert_eq!(queued_arguments(&new_task), arguments);
         }
+    }
+
+    #[test]
+    fn same_model_from_two_providers_runs_on_the_one_picked() {
+        let mut new_task = new_task(&["fix it"]);
+        for (index, provider) in ["claude", "antigravity"].into_iter().enumerate() {
+            new_task.open_model_picker();
+            new_task.model_picker.as_mut().unwrap().query.text = "opus 5.5".to_string();
+            new_task.pick_model(index);
+            let controls = new_task.agent_controls();
+            let model = controls.model.unwrap();
+            assert_eq!(
+                controls.model_label(model),
+                format!("Opus 5.5 ({provider})")
+            );
+            assert_eq!(
+                queued_arguments(&new_task),
+                format!("-- --provider {provider} --model claude-opus-5-5")
+            );
+        }
+        pick_model(&mut new_task, "gemini-4-neon");
+        let controls = new_task.agent_controls();
+        assert_eq!(controls.model_label(controls.model.unwrap()), "Neon");
     }
 
     #[test]
