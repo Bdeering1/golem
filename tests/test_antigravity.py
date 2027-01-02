@@ -73,15 +73,18 @@ def write_model_cache(home):
     )
 
 
-def fail_turn(t3_server, **failure: object):
-    item = {
+def failed_item(**failure: object):
+    return {
         "id": "failure",
         "runId": test_t3.FIRST_RUN_ID,
         "status": "failed",
         "type": "error",
         "failure": {"class": "provider_error", "message": TURN_ERROR, "resetAt": None, **failure},
     }
-    t3_server.projections[-1] = test_t3.projection(item)
+
+
+def fail_turn(t3_server, **failure: object):
+    t3_server.projections[-1] = test_t3.projection(failed_item(**failure))
     test_t3.write_send_result(t3_server, 1, error=TURN_ERROR)
 
 
@@ -173,7 +176,56 @@ def test_failure_with_quota_left_in_the_tasks_pool_fails_the_task(
     assert task["result"] == TURN_ERROR
 
 
-def test_paused_task_keeps_its_pool_when_the_default_model_changes(
+@pytest.mark.parametrize(
+    ("status", "fields"),
+    [
+        pytest.param(ledger.STATUS_RUNNING, {}, id="golem-restarted"),
+        pytest.param(
+            ledger.STATUS_BLOCKED,
+            {"gate_stop_reason": t3.WAITING_FOR_ANSWER_REASON},
+            id="question-answered",
+        ),
+    ],
+)
+def test_used_up_pool_pauses_task_whose_watch_resumed(
+    t3_server, ledger_path, write_usage, status, fields
+):
+    write_usage(GEMINI_USED_UP, CLAUDE_UNUSED)
+    support.write_task(
+        ledger_path,
+        status,
+        backend=ledger.BACKEND_T3,
+        agent_args=ANTIGRAVITY_ARGUMENTS,
+        t3_code_thread_id=f"golem:t3:{support.TASK_ID}-session",
+        **fields,
+    )
+    t3_server.projections[:] = [
+        test_t3.projection(
+            failed_item(),
+            runs=[{**test_t3.FIRST_RUN_ENDED, "status": "failed"}],
+            sessions=[test_t3.READY_SESSION],
+        )
+    ]
+
+    task = test_t3.execute(ledger_path)
+
+    assert task["status"] == ledger.STATUS_SCHEDULED
+    assert datetime.fromisoformat(task["due_at"]) == WEEKLY_RESET
+
+
+def test_task_whose_prompt_never_reached_t3_code_fails_even_with_a_used_up_pool(
+    t3_server, ledger_path, write_usage
+):
+    write_usage(GEMINI_USED_UP, CLAUDE_UNUSED)
+    test_t3.write_send_result(t3_server, 1, error=test_t3.UNREACHABLE_SERVER_ERROR, run_id=None)
+
+    task = test_t3.run_t3_task(ledger_path, *ANTIGRAVITY_ARGUMENTS)
+
+    assert task["status"] == ledger.STATUS_FAILED
+    assert task["result"] == test_t3.UNREACHABLE_SERVER_ERROR
+
+
+def test_paused_task_keeps_its_pool_until_retried_on_a_new_default_model(
     t3_server, ledger_path, write_usage
 ):
     write_usage(GEMINI_USED_UP, CLAUDE_IN_USE)
@@ -186,6 +238,12 @@ def test_paused_task_keeps_its_pool_when_the_default_model_changes(
 
     due_at = support.read_task(ledger_path)["due_at"]
     assert datetime.fromisoformat(due_at) == WEEKLY_RESET
+
+    assert cli.main(["cancel", support.TASK_ID]) == 0
+    assert cli.main(["retry", support.TASK_ID, "--at", "reset"]) == 0
+
+    (retried,) = support.read_tasks(ledger_path).values()
+    assert datetime.fromisoformat(retried["due_at"]) == LATER_SHORT_RESET
 
 
 def test_missing_agy_fails_lookups_with_how_to_install_it(t3_server, ledger_path, monkeypatch):

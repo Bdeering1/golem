@@ -75,7 +75,7 @@ golem run "Fix the signup redirect" --backend codex --at 9pm
 # Run at the next usage reset
 golem run "Update the API docs" --at reset
 
-# Run a Codex task as a T3 Code thread (--provider can be claude, codex or antigravity)
+# Run a Codex task as a T3 Code thread (--provider can be claude (default), codex or antigravity)
 # Antigravity's usage limits need its `agy` CLI
 golem run "Fix the logout redirect"
   --backend t3

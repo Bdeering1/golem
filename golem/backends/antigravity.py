@@ -8,10 +8,12 @@ from golem.backends import common
 
 CLI_NAME = "agy"
 MISSING_CLI_ERROR = (
-    "Antigravity usage lookups need the agy CLI, which isn't on PATH. "
+    "Antigravity usage limits and windows need the agy CLI, which isn't on PATH. "
     "Install it from https://antigravity.google/download"
 )
 SHORT_WINDOW = "5h"
+WINDOW_MODEL = "gemini-4-hydrogen"
+USAGE_TIMEOUT_SECONDS = 60
 
 
 def is_cli_missing(environment: dict[str, str]) -> bool:
@@ -29,7 +31,7 @@ def usage_buckets(environment: dict[str, str]) -> dict[str, ledger.JsonObject]:
             capture_output=True,
             encoding="utf-8",
             errors="replace",
-            timeout=common.USAGE_TIMEOUT_SECONDS,
+            timeout=USAGE_TIMEOUT_SECONDS,
             check=False,
         )
     except (OSError, subprocess.TimeoutExpired) as error:
@@ -77,7 +79,6 @@ def latest_used_up_reset_time(buckets: list[ledger.JsonObject]) -> datetime | No
 @dataclass
 class UsagePool:
     bucket_prefix: str
-    window_model: str
     NAME: str = "Antigravity"
 
     def buckets(self, environment: dict[str, str]) -> list[ledger.JsonObject]:
@@ -110,7 +111,7 @@ class UsagePool:
             [
                 CLI_NAME,
                 "--model",
-                self.window_model,
+                WINDOW_MODEL,
                 "--effort",
                 "low",
                 "--settings",
@@ -122,8 +123,8 @@ class UsagePool:
         )
 
 
-GEMINI_POOL = UsagePool("gemini", "gemini-4-hydrogen")
-CLAUDE_AND_GPT_POOL = UsagePool("3p", "claude-sonnet-5-5")
+GEMINI_POOL = UsagePool("gemini")
+CLAUDE_AND_GPT_POOL = UsagePool("3p")
 
 
 def model_usage_pool(model: str) -> UsagePool:

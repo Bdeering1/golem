@@ -176,6 +176,7 @@ def retry_task(task_id: str, *, at_text: str | None) -> int:
     usage_environment = accounts.account_environment(os.environ.copy(), retryable.get("account"))
     when = (
         planned_execution_time(
+            # A retry starts a new thread, so it uses the default model of now, not the old thread's.
             registry.usage_backend(retryable["backend"], retryable["agent_args"]),
             usage_environment,
             at_text=at_text,
