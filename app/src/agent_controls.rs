@@ -504,7 +504,8 @@ pub mod tests {
         {"slug": "gpt-6-astra", "name": "GPT-6-Astra", "isDefault": true, "capabilities": {
             "optionDescriptors": [{"id": "reasoningEffort", "options": [
                 {"id": "low", "label": "Low", "isDefault": true},
-                {"id": "ultra", "label": "Ultra"}]}]}}
+                {"id": "ultra", "label": "Ultra"}]}]}},
+        {"slug": "gpt-5-astra", "name": "GPT-5-Astra"}
     ]}"#;
 
     pub fn catalog() -> ModelCatalog {
@@ -552,16 +553,17 @@ pub mod tests {
     fn each_backend_offers_its_models_and_their_effort_levels() {
         let catalog = catalog();
         let claude = "claude-opus-5-6 claude-opus-5-5 claude-fable-5 claude-haiku-4-5";
-        let all = format!("{claude} gpt-6-astra");
+        let codex = "gpt-6-astra gpt-5-astra";
+        let all = format!("{claude} {codex}");
         for (backend, model, agent_arguments, models, effort_ids) in [
             ("claude", "", "", claude, "medium high"),
             ("claude", "claude-haiku-4-5", "", claude, ""),
             ("claude", "", "--model opus[1m]", claude, "medium high"),
             ("claude", "", "--model unknown", claude, ""),
-            ("codex", "", "", "gpt-6-astra", "low ultra"),
+            ("codex", "", "", codex, "low ultra"),
             ("t3", "", "", &all, "medium high"),
             ("t3", "gpt-6-astra", "", &all, "low ultra"),
-            ("t3", "", "--provider codex", "gpt-6-astra", "low ultra"),
+            ("t3", "", "--provider codex", codex, "low ultra"),
         ] {
             let controls = controls(&catalog, backend, model, agent_arguments);
             let levels: Vec<&str> = (controls.effort_levels.iter())
