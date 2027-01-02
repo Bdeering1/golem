@@ -366,11 +366,25 @@ def cached_models(driver: str) -> list[ledger.JsonObject]:
     return json_objects(cache.get("models"))
 
 
+def cached_model(driver: str, name: str) -> ledger.JsonObject | None:
+    return next(
+        (
+            entry
+            for entry in cached_models(driver)
+            if name == entry.get("slug") or name in cast("list[object]", entry.get("aliases", []))
+        ),
+        None,
+    )
+
+
 def default_selection(driver: str) -> ledger.JsonObject:
-    """The model and options T3 Code starts new threads with, when it starts them on this driver."""
+    """The model and options T3 Code starts new threads with, when they're for this driver."""
     settings = ledger.load_json(t3_home() / "userdata" / "settings.json")
     selection = ledger.json_object(settings.get("defaultModelSelection")) or {}
-    return selection if selection.get("instanceId") == driver else {}
+    instance_id = str(selection.get("instanceId"))
+    instances = ledger.json_object(settings.get("providerInstances")) or {}
+    instance = ledger.json_object(instances.get(instance_id)) or {}
+    return selection if instance.get("driver", instance_id) == driver else {}
 
 
 def default_model(driver: str) -> str:
@@ -382,14 +396,7 @@ def default_model(driver: str) -> str:
 
 
 def effort_levels(driver: str, model: str) -> list[str] | None:
-    entry = next(
-        (
-            entry
-            for entry in cached_models(driver)
-            if model == entry.get("slug") or model in cast("list[object]", entry.get("aliases", []))
-        ),
-        None,
-    )
+    entry = cached_model(driver, model)
     if entry is None:
         return None
     capabilities = ledger.json_object(entry.get("capabilities")) or {}
@@ -401,7 +408,8 @@ def effort_levels(driver: str, model: str) -> list[str] | None:
 
 def model_options(driver: str, model: str, effort: str | None) -> list[ledger.JsonObject]:
     selection = default_selection(driver)
-    is_default = selection.get("model") == model
+    slug = (cached_model(driver, model) or {}).get("slug", model)
+    is_default = selection.get("model") == slug
     options = json_objects(selection.get("options")) if is_default else []
     if effort is None:
         return options

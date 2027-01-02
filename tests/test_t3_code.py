@@ -67,6 +67,8 @@ def test_pickup_attaches_claude_session_to_thread_and_opens_it(
 
 
 def test_pickup_all_attaches_codex_thread_with_default_model(server, ledger_path, fake_commands):
+    options = [{"id": "reasoningEffort", "value": "high"}]
+    t3_support.write_default_selection(server.home, "codex", "gpt-default", options)
     support.write_task(
         ledger_path,
         ledger.STATUS_FINISHED,
@@ -80,7 +82,8 @@ def test_pickup_all_attaches_codex_thread_with_default_model(server, ledger_path
     assert thread["threadId"] == t3_support.CODEX_THREAD_ID
     assert thread["modelSelection"] == {
         "instanceId": "codex",
-        "model": t3_code.DEFAULT_MODELS["codex"],
+        "model": "gpt-default",
+        "options": options,
     }
     assert thread["importedNativeThread"]["ref"]["driver"] == "codex"
     assert thread["importedNativeThread"]["ref"]["nativeId"] == t3_support.CODEX_THREAD

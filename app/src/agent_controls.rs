@@ -25,8 +25,8 @@ const CODEX_EFFORT_KEY: &str = "model_reasoning_effort";
 
 struct Provider {
     name: &'static str,
-    /// T3 Code's ID for it, which also names its model cache.
-    instance_id: &'static str,
+    /// T3 Code's name for it, which also names its model cache.
+    driver: &'static str,
     /// The T3 Code option that holds a model's effort levels.
     effort_option_id: &'static str,
 }
@@ -34,12 +34,12 @@ struct Provider {
 const PROVIDERS: [Provider; 2] = [
     Provider {
         name: BACKEND_CLAUDE,
-        instance_id: "claudeAgent",
+        driver: "claudeAgent",
         effort_option_id: "effort",
     },
     Provider {
         name: BACKEND_CODEX,
-        instance_id: "codex",
+        driver: "codex",
         effort_option_id: "reasoningEffort",
     },
 ];
@@ -141,7 +141,7 @@ impl Model {
     }
 }
 
-/// The model and effort a backend's tasks run with on a provider when golem passes neither.
+/// The model and effort set up for a backend's tasks on a provider.
 struct Defaults {
     backend: &'static str,
     provider: &'static str,
@@ -183,8 +183,10 @@ fn codex_defaults(config: &toml::Table) -> Defaults {
 /// golem applies T3 Code's default effort only to its default model.
 fn t3_defaults(settings: &Value) -> Option<Defaults> {
     let selection = &settings["defaultModelSelection"];
-    let provider =
-        (PROVIDERS.iter()).find(|provider| selection["instanceId"] == provider.instance_id)?;
+    let instance_id = selection["instanceId"].as_str()?;
+    let driver = &settings["providerInstances"][instance_id]["driver"];
+    let driver = driver.as_str().unwrap_or(instance_id);
+    let provider = (PROVIDERS.iter()).find(|provider| provider.driver == driver)?;
     let model = string(&selection["model"])?;
     let mut options = selection["options"].as_array().into_iter().flatten();
     let effort = options
@@ -238,7 +240,7 @@ impl ModelCatalog {
         ModelCatalog {
             models: (PROVIDERS.iter())
                 .flat_map(|provider| {
-                    let file_name = format!("{}.json", provider.instance_id);
+                    let file_name = format!("{}.json", provider.driver);
                     let path = t3_home.join("caches").join(file_name);
                     parse_models(provider, &std::fs::read_to_string(path).unwrap_or_default())
                 })
@@ -322,13 +324,13 @@ pub struct AgentControls<'a> {
     pub is_backend_locked: bool,
     pub models: Vec<&'a Model>,
     pub suggested_models: Vec<&'a Model>,
-    /// The model the task will run on, when it's one of T3 Code's.
+    /// The locked, picked or default model, when it's one of T3 Code's.
     pub model: Option<&'a Model>,
     /// The model the alias sets, as it's written there.
     pub locked_model: Option<String>,
     pub picked_model: Option<&'a Model>,
     pub effort_levels: Vec<&'a EffortLevel>,
-    /// The effort the task will run with.
+    /// The locked, picked or default effort.
     pub effort: Option<&'a EffortLevel>,
     pub locked_effort: Option<String>,
     pub picked_effort: Option<&'a EffortLevel>,
@@ -436,16 +438,20 @@ impl<'a> AgentControls<'a> {
         }
     }
 
-    /// The backend's own arguments for the picked model and effort.
+    /// The backend's own arguments for the picked model and effort. Claude's defaults are passed
+    /// too, because its CLI can resolve the same settings to another model or effort.
     pub fn agent_arguments(&self) -> Vec<String> {
+        let is_claude = self.backend == BACKEND_CLAUDE;
+        let default_model = (self.model).filter(|_| is_claude && self.locked_model.is_none());
+        let default_effort = (self.effort).filter(|_| is_claude && self.locked_effort.is_none());
         let mut arguments = Vec::new();
-        if let Some(model) = self.picked_model {
+        if let Some(model) = self.picked_model.or(default_model) {
             if self.backend == BACKEND_T3 && !self.is_provider_locked {
                 arguments.extend([board::PROVIDER_ARGUMENT.to_string(), model.provider.into()]);
             }
             arguments.extend([board::MODEL_ARGUMENT.to_string(), model.slug.clone()]);
         }
-        if let Some(effort) = self.picked_effort {
+        if let Some(effort) = self.picked_effort.or(default_effort) {
             arguments.extend(if self.backend == BACKEND_CODEX {
                 let assignment = format!("{CODEX_EFFORT_KEY}={}", effort.id);
                 [SHORT_CONFIG_ARGUMENT.to_string(), assignment]
@@ -551,7 +557,7 @@ pub mod tests {
     }
 
     #[test]
-    fn the_backends_own_defaults_are_shown_and_not_passed() {
+    fn the_backends_own_defaults_are_shown() {
         let claude_settings = serde_json::json!({
             "model": "opus[1m]",
             "effortLevel": "high",
@@ -559,10 +565,10 @@ pub mod tests {
         });
         let codex_config = "model_reasoning_effort = \"ultra\"".parse().unwrap();
         let t3_settings = serde_json::json!({"defaultModelSelection": {
-            "instanceId": "claudeAgent",
+            "instanceId": "golem-claude-2",
             "model": "claude-opus-5-5",
             "options": [{"id": "effort", "value": "high"}],
-        }});
+        }, "providerInstances": {"golem-claude-2": {"driver": "claudeAgent"}}});
         let configured = ModelCatalog {
             defaults: vec![
                 claude_defaults(&claude_settings),

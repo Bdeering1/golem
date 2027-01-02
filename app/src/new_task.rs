@@ -302,7 +302,7 @@ impl NewTask {
         let slug = controls.model.map(|model| &model.slug);
         let index = (controls.suggested_models.iter()).position(|model| Some(&model.slug) == slug);
         let count = controls.suggested_models.len();
-        self.pick_suggested_model(wrapped_index(index.unwrap_or(0), delta, count));
+        self.pick_suggested_model(next_index(index, delta, count));
     }
 
     pub fn pick_effort(&mut self, index: usize) {
@@ -315,7 +315,7 @@ impl NewTask {
         let id = controls.effort.map(|level| &level.id);
         let index = (controls.effort_levels.iter()).position(|level| Some(&level.id) == id);
         let count = controls.effort_levels.len();
-        self.pick_effort(wrapped_index(index.unwrap_or(0), delta, count));
+        self.pick_effort(next_index(index, delta, count));
     }
 
     /// The models that match the picker's search.
@@ -589,20 +589,26 @@ pub fn wrapped_index(index: usize, delta: isize, count: usize) -> usize {
     (index as isize + delta).rem_euclid(count as isize) as usize
 }
 
+/// The choice to move to, which is at either end when none is highlighted.
+fn next_index(current: Option<usize>, delta: isize, count: usize) -> usize {
+    let start = if delta > 0 { count - 1 } else { 0 };
+    wrapped_index(current.unwrap_or(start), delta, count)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::agent_controls;
     use crate::ledger::Task;
 
-    const ALIASES: &str = "[aliases]\nimpl = 'run \"/impl {1}\" --then /review'\n\
+    const CONFIG: &str = "default_backend = 't3'\n[aliases]\nimpl = 'run \"/impl {1}\" --then /review'\n\
         impl-now = 'run \"/impl {1}\" --now'\n\
         fixed = '-C /missing/work run x'\nnested = '-C {1} run --file notes.md'\n\
         astra = 'run --backend codex x -- --model gpt-6-astra'\n\
         deep = 'run x -- --effort high'\n";
 
     fn new_task(steps: &[&str]) -> NewTask {
-        let config = alias::parse_config(ALIASES);
+        let config = alias::parse_config(CONFIG);
         let mut new_task = NewTask::new(1, config, agent_controls::tests::catalog());
         new_task.steps = (steps.iter())
             .map(|text| TextInput {
@@ -704,7 +710,7 @@ mod tests {
                 "claude",
                 "claude-opus-5-5",
                 "high",
-                "--then=check -- --model claude-opus-5-5 --effort high",
+                "--then=check --backend=claude -- --model claude-opus-5-5 --effort high",
             ),
             (
                 "codex",
@@ -716,7 +722,7 @@ mod tests {
                 "t3",
                 "gpt-6-astra",
                 "ultra",
-                "--then=check --backend=t3 -- --provider codex --model gpt-6-astra --effort ultra",
+                "--then=check -- --provider codex --model gpt-6-astra --effort ultra",
             ),
         ] {
             let mut new_task = new_task(&["fix it", "check"]);
@@ -732,20 +738,47 @@ mod tests {
         let mut new_task = new_task(&["fix it"]);
         pick_model(&mut new_task, "claude-opus-5-5");
         pick_effort(&mut new_task, "high");
-        pick_backend(&mut new_task, "t3");
+        pick_backend(&mut new_task, "claude");
         assert_eq!(
             queued_arguments(&new_task),
-            "--backend=t3 -- --provider claude --model claude-opus-5-5 --effort high"
+            "--backend=claude -- --model claude-opus-5-5 --effort high"
         );
-        pick_effort(&mut new_task, "medium");
         pick_backend(&mut new_task, "codex");
-        pick_backend(&mut new_task, "claude");
+        pick_backend(&mut new_task, "t3");
         assert_eq!(queued_arguments(&new_task), "");
         pick_effort(&mut new_task, "high");
         pick_model(&mut new_task, "claude-haiku-4-5");
         assert!(!new_task.fields().contains(&Field::Effort));
         pick_model(&mut new_task, "claude-opus-5-5");
-        assert_eq!(queued_arguments(&new_task), "-- --model claude-opus-5-5");
+        assert_eq!(
+            queued_arguments(&new_task),
+            "-- --provider claude --model claude-opus-5-5"
+        );
+    }
+
+    #[test]
+    fn only_claudes_defaults_are_passed() {
+        for (text, backend, arguments) in [
+            ("fix it", "t3", ""),
+            ("fix it", "codex", "--backend=codex"),
+            (
+                "fix it",
+                "claude",
+                "--backend=claude -- --model claude-opus-5-6 --effort medium",
+            ),
+            (
+                "deep",
+                "claude",
+                "deep --backend=claude -- --model claude-opus-5-6",
+            ),
+        ] {
+            let mut new_task = new_task(&[text]);
+            if text == "deep" {
+                pick_alias(&mut new_task, text);
+            }
+            pick_backend(&mut new_task, backend);
+            assert_eq!(queued_arguments(&new_task), arguments);
+        }
     }
 
     #[test]
@@ -769,7 +802,10 @@ mod tests {
         pick_alias(&mut deep, "deep");
         pick_model(&mut deep, "claude-opus-5-5");
         assert!(!deep.fields().contains(&Field::Effort));
-        assert_eq!(queued_arguments(&deep), "deep -- --model claude-opus-5-5");
+        assert_eq!(
+            queued_arguments(&deep),
+            "deep -- --provider claude --model claude-opus-5-5"
+        );
     }
 
     #[test]
