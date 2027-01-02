@@ -31,7 +31,7 @@ use crate::macos;
 use crate::new_task::{FolderTimes, wrapped_index};
 use crate::theme::{self, MONO_FONT, Theme};
 use crate::zoom::{self, px};
-use new_task_sheet::{NEW_TASK_PANEL_HEIGHT, NewTaskSheet};
+use new_task_sheet::NewTaskSheet;
 
 const DEFAULT_REM_SIZE: f32 = 16.0;
 const PANEL_WIDTH: f64 = 440.0;
@@ -802,8 +802,8 @@ impl BoardView {
         let list_height = (longest as f64 * CARD_PITCH).max(EMPTY_LIST_HEIGHT);
         let minimum_height = if self.is_showing_help {
             HELP_PANEL_HEIGHT
-        } else if self.new_task.is_some() {
-            NEW_TASK_PANEL_HEIGHT
+        } else if let Some(sheet) = &self.new_task {
+            sheet.panel_height
         } else if self.palette.is_some() {
             self.palette_panel_height()
         } else {

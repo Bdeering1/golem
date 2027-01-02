@@ -10,7 +10,6 @@ use crate::alias::{self, Alias, AliasTiming};
 use crate::ledger::BACKEND_T3;
 use crate::new_task::{Field, NewTask, TIMINGS, Timing, folder_text, task_folder_times};
 
-pub(super) const NEW_TASK_PANEL_HEIGHT: f64 = 570.0;
 const TEXT_SIZE: f32 = 14.0;
 const STEP_MAX_HEIGHT: f32 = 168.0;
 const PREVIEW_LINE_LIMIT: usize = 6;
@@ -31,6 +30,8 @@ const ENTER_SYMBOL: &str = "\u{23ce}";
 
 pub(super) struct NewTaskSheet {
     pub(super) task: NewTask,
+    /// The least the panel needs to fit everything the prompt has shown.
+    pub(super) panel_height: f64,
     /// Why the last Enter queued nothing.
     error: Option<String>,
     body_scroll: ScrollHandle,
@@ -161,6 +162,7 @@ impl BoardView {
             task.open_folder_picker(selected_folder);
             self.new_task = Some(NewTaskSheet {
                 task,
+                panel_height: MIN_PANEL_HEIGHT,
                 error: None,
                 body_scroll: ScrollHandle::new(),
                 step_scroll: ScrollHandle::new(),
@@ -206,6 +208,21 @@ impl BoardView {
             });
         })
         .detach();
+    }
+
+    /// Grows the panel to fit the prompt. It doesn't shrink again until the prompt closes, so it
+    /// stays still while alias matches come and go.
+    fn fit_panel_to_prompt(&mut self, prompt_height: Pixels, cx: &mut Context<Self>) {
+        let height = f64::from(f32::from(prompt_height) / zoom::factor() + SHEET_TOP * 2.)
+            .ceil()
+            .min(PANEL_HEIGHT);
+        let Some(sheet) = self.new_task.as_mut() else {
+            return;
+        };
+        if height > sheet.panel_height {
+            sheet.panel_height = height;
+            self.place(false, cx);
+        }
     }
 
     fn close_new_task(&mut self, cx: &mut Context<Self>) {
@@ -999,7 +1016,14 @@ impl BoardView {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let max_height = self.panel_height() - f64::from(SHEET_TOP) * 2.;
+        let is_picking = self.new_task.as_ref()?.task.picker().is_some();
+        // The prompt is drawn at its full height, and the panel then grows to fit it.
+        let available_height = if is_picking {
+            self.panel_height()
+        } else {
+            PANEL_HEIGHT
+        };
+        let max_height = available_height - f64::from(SHEET_TOP) * 2.;
         let picker =
             (self.render_folder_picker(theme, cx)).or_else(|| self.render_model_picker(theme, cx));
         let content = match picker {
@@ -1008,6 +1032,13 @@ impl BoardView {
         };
         Some(
             self.scrim(theme)
+                .when(!is_picking, |this| {
+                    this.on_children_prepainted(cx.processor(
+                        |this, bounds: Vec<Bounds<Pixels>>, _, cx| {
+                            this.fit_panel_to_prompt(bounds[0].size.height, cx);
+                        },
+                    ))
+                })
                 .id("new-task")
                 .occlude()
                 .pt(px(SHEET_TOP))
