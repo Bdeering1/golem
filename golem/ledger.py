@@ -202,6 +202,10 @@ def settings_path() -> Path:
     return state_directory() / "settings.json"
 
 
+def follow_up_sessions_path() -> Path:
+    return state_directory() / "sessions_with_running_follow_ups"
+
+
 def state_version_path() -> Path:
     return state_directory() / "state_version"
 
@@ -299,6 +303,10 @@ def load_settings() -> Settings:
 
 
 def save_json(path: Path, value: object) -> None:
+    replace_file(path, json.dumps(value, indent=2) + "\n")
+
+
+def replace_file(path: Path, text: str) -> None:
     file_descriptor, temporary_name = tempfile.mkstemp(
         dir=path.parent,
         prefix=ledger_temporary_prefix(path),
@@ -307,7 +315,7 @@ def save_json(path: Path, value: object) -> None:
     temporary_path = Path(temporary_name)
     try:
         with os.fdopen(file_descriptor, "w", encoding="utf-8") as temporary_file:
-            temporary_file.write(json.dumps(value, indent=2) + "\n")
+            temporary_file.write(text)
         temporary_path.chmod(0o600)
         temporary_path.replace(path)
     finally:
@@ -317,6 +325,28 @@ def save_json(path: Path, value: object) -> None:
 
 def save_tasks(tasks: Tasks) -> None:
     save_json(ledger_path(), tasks)
+    save_follow_up_sessions(tasks)
+
+
+def agent_session_ids(task: Task) -> list[str]:
+    session_ids = (task["session_id"], task.get("native_session_id"), task.get("thread_id"))
+    return [session_id for session_id in session_ids if session_id]
+
+
+def save_follow_up_sessions(tasks: Tasks) -> None:
+    session_ids: set[str] = set()
+    for task in tasks.values():
+        if task["status"] != STATUS_RUNNING:
+            continue
+        ancestor = tasks.get(task.get("after", ""))
+        while ancestor is not None:
+            session_ids.update(agent_session_ids(ancestor))
+            ancestor = tasks.get(ancestor.get("after", ""))
+    path = follow_up_sessions_path()
+    if not session_ids:
+        path.unlink(missing_ok=True)
+        return
+    replace_file(path, "".join(f"{session_id}\n" for session_id in sorted(session_ids)))
 
 
 def save_settings(settings: Settings) -> None:

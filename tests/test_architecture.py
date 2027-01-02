@@ -24,7 +24,7 @@ CAST_COUNTS = {
     "golem.task_setup": 2,
     "golem.usage_windows": 5,
     "golem.worktrees.branch_pull_requests": 2,
-    "golem.worktrees.task_directories": 2,
+    "golem.worktrees.task_directories": 1,
     "golem.worktrees.worktree_cleanup": 5,
 }
 

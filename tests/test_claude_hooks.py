@@ -227,6 +227,7 @@ def test_hook_commands_run_without_path_or_state_environment(ledger_path):
             ),
         },
     )
+    ledger.save_tasks(ledger.load_tasks())
     claude_hooks.sync_hooks(str(Path.cwd()))
     hooks = json.loads(settings_file().read_text(encoding="utf-8"))["hooks"]
     command = hooks["PreToolUse"][0]["hooks"][0]["command"]

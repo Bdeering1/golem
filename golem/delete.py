@@ -3,7 +3,7 @@ from datetime import UTC, datetime
 from typing import cast
 
 from golem import chains, ledger, progress_log, t3_code
-from golem.backends import claude_hooks, registry
+from golem.backends import claude_hooks, codex_hooks, registry
 from golem.worktrees import git, task_directories, worktree_cleanup
 
 
@@ -152,6 +152,7 @@ def delete_tasks(task_ids: list[str], *, is_chain: bool, is_removing_worktree: b
                 )
     for directory in directories:
         claude_hooks.sync_hooks(directory)
+    codex_hooks.remove_unneeded_hooks()
     t3_code.delete_threads(thread_ids)
     return 0 if removed_worktrees is not None else 1
 

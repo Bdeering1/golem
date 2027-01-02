@@ -32,7 +32,7 @@ from golem import (
     uninstall,
     usage_windows,
 )
-from golem.backends import claude_hooks, common, registry
+from golem.backends import claude_hooks, codex_hooks, common, registry
 from golem.clients import client_registry
 from golem.worktrees import worktree_cleanup
 
@@ -202,6 +202,51 @@ def require_claude_account_backend(backend_id: str, agent_args: list[str]) -> No
         )
 
 
+def is_codex_trust_confirmed(project: Path) -> bool:
+    if not board.is_terminal():
+        return False
+    print(
+        f"golem: {project} is not a trusted Codex project. golem needs that to continue this "
+        "task's chain for you after its gate stops it. Codex will also load the project's own "
+        "settings and hooks."
+    )
+    try:
+        answer = input("Trust this project in Codex? [y/N] ")
+    except KeyboardInterrupt:
+        print()
+        raise SystemExit(board.INTERRUPTED_EXIT_STATUS) from None
+    except EOFError:
+        return False
+    return answer.strip().lower() in uninstall.CONFIRMING_ANSWERS
+
+
+def prepare_codex_project(
+    backend_id: str, agent_args: list[str], placement: scheduling.RunPlacement
+) -> None:
+    if (
+        placement.gate is None
+        or registry.agent_backend_id(backend_id, agent_args) != ledger.BACKEND_CODEX
+    ):
+        return
+    location = codex_hooks.planned_hooks_location(
+        placement.cwd, is_no_worktree=placement.is_no_worktree
+    )
+    if codex_hooks.is_hooks_file_tracked(location):
+        codex_hooks.print_skipped_hooks_warning(codex_hooks.tracked_reason(location))
+        return
+    environment = {**os.environ, **placement.environment}
+    try:
+        if codex_hooks.is_project_trusted(environment, location.project):
+            return
+        if is_codex_trust_confirmed(location.project):
+            codex_hooks.trust_project(environment, location.project)
+            return
+    except codex_hooks.CodexHooksError as error:
+        codex_hooks.print_skipped_hooks_warning(str(error))
+        return
+    codex_hooks.print_skipped_hooks_warning(codex_hooks.untrusted_reason(location))
+
+
 def run_task_from_arguments(arguments: ledger.Arguments) -> int:
     usage_windows.usage_window_entries(os.environ.copy())
     config.max_running_tasks()
@@ -253,6 +298,7 @@ def run_task_from_arguments(arguments: ledger.Arguments) -> int:
         follow_ups, task_args, arguments.backend, placement
     )
     backend.validate_run_arguments(list(task_args))
+    prepare_codex_project(arguments.backend, list(task_args), placement)
     return scheduling.schedule_run_task(
         arguments,
         prompt_text,

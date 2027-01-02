@@ -15,7 +15,7 @@ from golem import (
     task_processes,
     usage_windows,
 )
-from golem.backends import claude_hooks, common, registry
+from golem.backends import claude_hooks, codex_hooks, common, registry
 from golem.worktrees import task_directories
 
 AT_RESET = "reset"
@@ -115,6 +115,7 @@ def cancel_task(task_id: str) -> int:
         cancelled_task = task.copy()
     for directory in directories:
         claude_hooks.sync_hooks(directory)
+    codex_hooks.remove_unneeded_hooks()
     task_processes.stop_task_processes(task_id, cancelled_task, previous_status)
     return 0
 
@@ -223,6 +224,8 @@ def retry_task(task_id: str, *, at_text: str | None) -> int:
     t3_code.delete_threads(previous_thread_ids)
     for directory in directories:
         claude_hooks.sync_hooks(directory)
+    codex_hooks.remove_unneeded_hooks()
+    codex_hooks.install_hooks(record.get("after", ""))
     return launch_agent.wake_launch_agent_and_report(task_id, when)
 
 
@@ -305,6 +308,7 @@ def schedule_run_task(
             claude_hooks.sync_hooks(
                 ledger.task_directory(ledger.existing_task(ledger.load_tasks(), after))
             )
+            codex_hooks.install_hooks(after)
             print_dependents(inserted)
             return 0
     when = planned_execution_time(
@@ -312,7 +316,7 @@ def schedule_run_task(
         accounts.account_environment(os.environ.copy(), placement.account),
         at_text=arguments.at,
     )
-    return schedule_new_task(
+    exit_code = schedule_new_task(
         prompt_text,
         task_args,
         when,
@@ -322,3 +326,6 @@ def schedule_run_task(
         follow_up_records=follow_up_records,
         label=arguments.label,
     )
+    if after is not None:
+        codex_hooks.install_hooks(after)
+    return exit_code
