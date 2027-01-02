@@ -198,7 +198,7 @@ def require_claude_account_backend(backend_id: str, agent_args: list[str]) -> No
     if agent_backend_id != ledger.BACKEND_CLAUDE:
         raise SystemExit(
             "golem: --account supports only Claude tasks, "
-            f"not {registry.BACKENDS[agent_backend_id].NAME} tasks"
+            f"not {registry.USAGE_BACKENDS[agent_backend_id].NAME} tasks"
         )
 
 

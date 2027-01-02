@@ -209,6 +209,13 @@ def follow_ups(t3_server, monkeypatch):
             id="codex-effort",
         ),
         pytest.param(
+            ["--provider", "antigravity", "--effort", "low"],
+            "antigravity",
+            t3_code.DEFAULT_MODELS["antigravity"],
+            [{"id": "thinking_level", "value": "low"}],
+            id="antigravity-effort",
+        ),
+        pytest.param(
             ["--model", "claude-uncached", "--effort", "max"],
             "claudeAgent",
             "claude-uncached",

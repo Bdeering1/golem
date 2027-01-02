@@ -5,7 +5,7 @@ use std::cell::Cell;
 use gpui::{Bounds, PathPromptOptions, TextLayout, canvas, fill, size};
 
 use super::*;
-use crate::agent_controls::{BACKENDS, ModelCatalog};
+use crate::agent_controls::{BACKENDS, Model, ModelCatalog};
 use crate::alias::{self, Alias, AliasTiming};
 use crate::ledger::BACKEND_T3;
 use crate::new_task::{Field, NewTask, TIMINGS, Timing, folder_text, task_folder_times};
@@ -818,11 +818,17 @@ impl BoardView {
         let sheet = self.new_task.as_ref()?;
         let current = sheet.task.model_picker.as_ref()?.index;
         let matches = sheet.task.model_matches();
+        let is_t3 = sheet.task.agent_controls().backend == BACKEND_T3;
         let rows = matches.iter().enumerate().map(|(index, model)| {
             let is_current = index == current;
+            let detail = if is_t3 {
+                format!("{} \u{b7} {}", model.provider, model.slug)
+            } else {
+                model.slug.clone()
+            };
             choice_row(("model", index), is_current, theme)
                 .child(div().flex_none().child(model.name.clone()))
-                .child(dim_text(model.slug.clone(), is_current, theme))
+                .child(dim_text(detail, is_current, theme))
                 .when(is_current, |this| this.child(sheet.choice_revealer()))
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     this.pick_model_row(index);
@@ -911,9 +917,9 @@ impl BoardView {
         } else if controls.models.is_empty() {
             div()
         } else {
-            let current = controls.model.map(|model| &model.slug);
+            let current = controls.model.map(Model::id);
             let suggested = (controls.suggested_models.iter())
-                .map(|model| (model.short_name().to_string(), current == Some(&model.slug)));
+                .map(|model| (controls.model_label(model), current == Some(model.id())));
             let more_label = if task.field == Field::Model {
                 format!("{MORE_MODELS_LABEL} {ENTER_SYMBOL}")
             } else {
