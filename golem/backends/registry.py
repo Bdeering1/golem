@@ -21,14 +21,14 @@ def agent_backend_id(backend_id: str, agent_args: list[str]) -> str:
     return t3.provider_id(agent_args) if backend_id == ledger.BACKEND_T3 else backend_id
 
 
-def usage_backend(backend_id: str, agent_args: list[str]) -> common.UsageBackend:
+def usage_backend(
+    backend_id: str, agent_args: list[str], recorded_model: str | None = None
+) -> common.UsageBackend:
     agent_id = agent_backend_id(backend_id, agent_args)
     if backend_id == ledger.BACKEND_T3 and agent_id == ledger.BACKEND_ANTIGRAVITY:
-        return antigravity.model_usage_pool(t3.requested_model(agent_args))
+        return t3.antigravity_usage_pool(agent_args, recorded_model)
     return USAGE_BACKENDS[agent_id]
 
 
 def task_usage_backend(task: ledger.Task) -> common.UsageBackend:
-    if t3.is_antigravity_task(task):
-        return t3.antigravity_usage_pool(task)
-    return usage_backend(task["backend"], task["agent_args"])
+    return usage_backend(task["backend"], task["agent_args"], task.get("model"))

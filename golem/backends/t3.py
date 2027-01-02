@@ -97,8 +97,10 @@ def is_antigravity_task(task: ledger.Task) -> bool:
     )
 
 
-def antigravity_usage_pool(task: ledger.Task) -> antigravity.UsagePool:
-    return antigravity.model_usage_pool(task.get("model") or requested_model(task["agent_args"]))
+def antigravity_usage_pool(
+    agent_args: list[str], recorded_model: str | None
+) -> antigravity.UsagePool:
+    return antigravity.model_usage_pool(recorded_model or requested_model(agent_args))
 
 
 def validate_run_arguments(agent_args: list[str]) -> None:
@@ -709,7 +711,8 @@ def usage_checked_outcome(outcome: common.RunOutcome, watcher: ThreadWatcher) ->
     if task is None or not watcher.is_task_running() or not is_antigravity_task(task):
         return outcome
     try:
-        reset_time = antigravity_usage_pool(task).used_up_reset_time(os.environ.copy())
+        pool = antigravity_usage_pool(task["agent_args"], task.get("model"))
+        reset_time = pool.used_up_reset_time(os.environ.copy())
     except SystemExit as error:
         return replace(outcome, result="\n\n".join(filter(None, [outcome.result, str(error)])))
     if reset_time is None:

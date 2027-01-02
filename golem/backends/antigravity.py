@@ -71,8 +71,8 @@ def is_used_up(bucket: ledger.JsonObject) -> bool:
     )
 
 
-def latest_used_up_reset_time(buckets: list[ledger.JsonObject]) -> datetime | None:
-    reset_times = [bucket_reset_time(bucket) for bucket in buckets if is_used_up(bucket)]
+def latest_used_up_reset_time(buckets: dict[str, ledger.JsonObject]) -> datetime | None:
+    reset_times = [bucket_reset_time(bucket) for bucket in buckets.values() if is_used_up(bucket)]
     return max((time for time in reset_times if time is not None), default=None)
 
 
@@ -81,12 +81,12 @@ class UsagePool:
     bucket_prefix: str
     NAME: str = "Antigravity"
 
-    def buckets(self, environment: dict[str, str]) -> list[ledger.JsonObject]:
-        buckets = [
-            bucket
+    def buckets(self, environment: dict[str, str]) -> dict[str, ledger.JsonObject]:
+        buckets = {
+            bucket_id: bucket
             for bucket_id, bucket in usage_buckets(environment).items()
             if bucket_id.startswith(f"{self.bucket_prefix}-")
-        ]
+        }
         if not buckets:
             raise SystemExit(common.USAGE_ERROR)
         return buckets
@@ -98,10 +98,7 @@ class UsagePool:
         buckets = self.buckets(environment)
         if (reset_time := latest_used_up_reset_time(buckets)) is not None:
             return reset_time
-        short_bucket_id = f"{self.bucket_prefix}-{SHORT_WINDOW}"
-        short_bucket = next(
-            (bucket for bucket in buckets if bucket.get("id") == short_bucket_id), None
-        )
+        short_bucket = buckets.get(f"{self.bucket_prefix}-{SHORT_WINDOW}")
         return None if short_bucket is None else bucket_reset_time(short_bucket)
 
     def open_usage_window(self, environment: dict[str, str]) -> str | None:
