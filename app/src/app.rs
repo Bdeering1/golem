@@ -821,17 +821,24 @@ impl BoardView {
         (height as f64).max(MIN_PANEL_HEIGHT)
     }
 
-    /// Moves the panel under the menu bar item, then shows it if asked. AppKit applies the
-    /// frame on the next turn of the run loop, because GPUI can't take a resize mid-update.
+    /// Moves the panel under the menu bar item and draws it there, then shows it if asked. AppKit
+    /// applies the frame on the next turn of the run loop, because GPUI can't take a resize
+    /// mid-update.
     fn place(&self, is_showing: bool, cx: &mut Context<Self>) {
         let Some(panel) = self.panel.clone() else {
             return;
         };
-        let (width, height) = self.panel_size();
-        let frame = macos::panel_frame(&self.tray_icon, width, height);
-        cx.spawn(async move |_, _| {
+        cx.spawn(async move |this, cx| {
+            let Ok(frame) = this.update(cx, |this, cx| {
+                let size = this.panel_size();
+                this.placed_size = Some(size);
+                cx.notify();
+                macos::panel_frame(&this.tray_icon, size.0, size.1)
+            }) else {
+                return;
+            };
             if let Some(frame) = frame {
-                panel.setFrame_display(frame, true);
+                macos::resize_panel(&panel, frame);
             }
             if is_showing {
                 macos::show_panel(&panel);

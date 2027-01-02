@@ -172,7 +172,6 @@ impl BoardView {
             self.fetch_t3_folders(cx);
         }
         self.place(false, cx);
-        cx.notify();
     }
 
     pub(super) fn refresh_new_task_sources(&mut self, cx: &mut Context<Self>) {
@@ -212,7 +211,6 @@ impl BoardView {
     fn close_new_task(&mut self, cx: &mut Context<Self>) {
         self.new_task = None;
         self.place(false, cx);
-        cx.notify();
     }
 
     // ---- actions ----------------------------------------------------------------------------
