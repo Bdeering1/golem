@@ -266,6 +266,51 @@ def test_run_creates_thread_in_worktree_and_records_reply(
 
 
 @pytest.mark.parametrize(
+    ("instance_id", "agent_args", "model", "effort"),
+    [
+        pytest.param("claudeAgent", [], t3_support.CACHED_CLAUDE_MODEL, "max", id="default"),
+        pytest.param(
+            "golem-claude-2", [], t3_support.CACHED_CLAUDE_MODEL, "max", id="added-account"
+        ),
+        pytest.param(
+            "claudeAgent",
+            ["--effort", "high"],
+            t3_support.CACHED_CLAUDE_MODEL,
+            "high",
+            id="picked-effort",
+        ),
+        pytest.param("claudeAgent", ["--model", "cached"], "cached", "max", id="default-by-alias"),
+        pytest.param(
+            "claudeAgent", ["--model", "claude-other"], "claude-other", None, id="other-model"
+        ),
+        pytest.param(
+            "claudeAgent",
+            ["--provider", "codex"],
+            t3_code.DEFAULT_MODELS["codex"],
+            None,
+            id="other-provider",
+        ),
+    ],
+)
+def test_run_uses_t3_codes_default_model_and_effort(
+    t3_server, ledger_path, instance_id, agent_args, model, effort
+):
+    t3_support.write_claude_model_cache(t3_server.home)
+    t3_support.write_default_selection(
+        t3_server.home,
+        instance_id,
+        t3_support.CACHED_CLAUDE_MODEL,
+        [{"id": "effort", "value": "max"}],
+    )
+
+    run_t3_task(ledger_path, *agent_args)
+
+    selection = t3_support.created_thread(t3_server)["modelSelection"]
+    assert selection["model"] == model
+    assert selection.get("options") == ([{"id": "effort", "value": effort}] if effort else None)
+
+
+@pytest.mark.parametrize(
     "model",
     [
         pytest.param(t3_support.CACHED_CLAUDE_MODEL, id="slug"),

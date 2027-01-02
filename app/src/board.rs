@@ -30,8 +30,8 @@ const DONE_THREAD_STATES: [&str; 3] = ["settled", "archived", "deleted"];
 const THREAD_STATE_UNSETTLED: &str = "unsettled";
 const THREAD_OPEN_TEXT: &str = "thread open, no PR";
 const THREAD_DETAIL_PREFIX: &str = "thread ";
-const MODEL_ARGUMENT: &str = "--model";
-const PROVIDER_ARGUMENT: &str = "--provider";
+pub const MODEL_ARGUMENT: &str = "--model";
+pub const PROVIDER_ARGUMENT: &str = "--provider";
 const DEFAULT_ACCOUNT_TEXT: &str = "default";
 pub const SHELL_PROMPT: &str = "$ ";
 
@@ -1265,7 +1265,7 @@ pub fn branch_name(task: &Task) -> Option<&str> {
 }
 
 /// The value of the last agent flag given as `--name value` or `--name=value`, as the CLIs read it.
-fn agent_argument_value<'a>(agent_args: &'a [String], name: &str) -> Option<&'a str> {
+pub fn agent_argument_value<'a>(agent_args: &'a [String], name: &str) -> Option<&'a str> {
     agent_args
         .iter()
         .enumerate()
@@ -1278,6 +1278,11 @@ fn agent_argument_value<'a>(agent_args: &'a [String], name: &str) -> Option<&'a 
                 .strip_prefix(name)
                 .and_then(|rest| rest.strip_prefix('='))
         })
+}
+
+/// The model the task ran on, or the one it asks for.
+pub fn task_model(task: &Task) -> Option<&str> {
+    (task.model.as_deref()).or_else(|| agent_argument_value(&task.agent_args, MODEL_ARGUMENT))
 }
 
 fn t3_provider(task: &Task) -> &str {
@@ -1313,11 +1318,7 @@ pub fn task_fields(
         BACKEND_T3 => format!("{BACKEND_T3} ({})", t3_provider(task)),
         _ => task.backend.clone(),
     };
-    let model = task
-        .model
-        .as_deref()
-        .or_else(|| agent_argument_value(&task.agent_args, MODEL_ARGUMENT))
-        .unwrap_or_default();
+    let model = task_model(task).unwrap_or_default();
     let worktree = task
         .worktree
         .as_deref()

@@ -1,7 +1,7 @@
 //! The menu bar item and the AppKit calls GPUI lacks: placing, showing and hiding the panel.
 
-use objc2::MainThreadMarker;
 use objc2::rc::Retained;
+use objc2::{MainThreadMarker, class, msg_send};
 use objc2_app_kit::{NSApplication, NSView, NSWindow};
 use objc2_foundation::{NSPoint, NSRect, NSSize};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -123,6 +123,20 @@ pub fn panel_frame(tray_icon: &TrayIcon, width: f64, height: f64) -> Option<NSRe
         NSPoint::new(right - width, top - height),
         NSSize::new(width, height),
     ))
+}
+
+/// Resizes the panel and draws it straight away. Otherwise its old contents show in the new frame
+/// until the next draw.
+pub fn resize_panel(panel: &NSWindow, frame: NSRect) {
+    panel.setFrame_display(frame, true);
+    // A frame of the same size doesn't redraw on its own.
+    if let Some(content) = panel.contentView() {
+        for view in content.subviews() {
+            view.setNeedsDisplay(true);
+        }
+    }
+    // SAFETY: `+[CATransaction flush]` takes no arguments and returns nothing.
+    let _: () = unsafe { msg_send![class!(CATransaction), flush] };
 }
 
 pub fn show_panel(panel: &NSWindow) {

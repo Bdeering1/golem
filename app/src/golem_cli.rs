@@ -117,6 +117,19 @@ pub fn config_directory() -> PathBuf {
     base.join("golem")
 }
 
+pub fn t3_home() -> PathBuf {
+    std::env::var_os("T3CODE_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| ledger::home_directory().join(".t3"))
+}
+
+/// Where golem's codex tasks read their config.
+pub fn codex_home() -> PathBuf {
+    ledger::load_agent_environment(&ledger::settings_path())
+        .remove("CODEX_HOME")
+        .map_or_else(|| ledger::home_directory().join(".codex"), PathBuf::from)
+}
+
 /// The terminal app for pickups, and why the config was ignored if it couldn't be parsed.
 fn configured_terminal() -> (String, Option<String>) {
     let text =
@@ -329,9 +342,7 @@ impl Golem {
 
     /// The folders of T3 Code's projects, or `None` when T3 Code can't be asked.
     pub fn t3_folder_times(&self) -> Option<FolderTimes> {
-        let t3_home = std::env::var_os("T3CODE_HOME")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| ledger::home_directory().join(".t3"));
+        let t3_home = t3_home();
         let runtime_path = t3_home.join("userdata").join("server-runtime.json");
         let runtime: T3Runtime =
             serde_json::from_str(&std::fs::read_to_string(runtime_path).ok()?).ok()?;

@@ -130,6 +130,14 @@ def write_claude_model_cache(home):
     )
 
 
+def write_default_selection(home, instance_id, model, options):
+    settings = {
+        "defaultModelSelection": {"instanceId": instance_id, "model": model, "options": options},
+        "providerInstances": {"golem-claude-2": {"driver": "claudeAgent"}},
+    }
+    (home / "userdata" / "settings.json").write_text(json.dumps(settings), encoding="utf-8")
+
+
 def sent_commands(server):
     return [
         {name: value for name, value in command.items() if name != "commandId"}

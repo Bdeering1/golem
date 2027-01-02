@@ -1,3 +1,4 @@
+mod agent_controls;
 mod alias;
 mod app;
 mod board;
@@ -67,6 +68,9 @@ fn main() {
                 is_movable: false,
                 is_resizable: false,
                 is_minimizable: false,
+                // Low Power Mode's frame limit delays the draw after a resize, which shows the old
+                // contents stretched to the new size.
+                low_power_frame_interval: None,
                 window_background: WindowBackgroundAppearance::Transparent,
                 ..Default::default()
             };

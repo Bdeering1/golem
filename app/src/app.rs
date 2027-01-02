@@ -11,11 +11,11 @@ use chrono::{DateTime, Local};
 use futures::StreamExt;
 use futures::channel::mpsc::UnboundedReceiver;
 use gpui::{
-    Animation, AnimationExt, AnyElement, BoxShadow, ClickEvent, ClipboardItem, Context, Div,
-    ElementId, FocusHandle, Font, FontWeight, HighlightStyle, Hsla, KeyDownEvent, MouseButton,
-    MouseDownEvent, MouseMoveEvent, Pixels, ScrollEvent, ScrollHandle, SharedString, Stateful,
-    StyledText, Subscription, Task, TextRun, Transformation, Window, WindowTextSystem, div,
-    linear_color_stop, linear_gradient, point, prelude::*, pulsating_between, radians, svg,
+    Animation, AnimationExt, AnyElement, AnyWindowHandle, BoxShadow, ClickEvent, ClipboardItem,
+    Context, Div, ElementId, FocusHandle, Font, FontWeight, HighlightStyle, Hsla, KeyDownEvent,
+    MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, ScrollEvent, ScrollHandle, SharedString,
+    Stateful, StyledText, Subscription, Task, TextRun, Transformation, Window, WindowTextSystem,
+    div, linear_color_stop, linear_gradient, point, prelude::*, pulsating_between, radians, svg,
 };
 use notify::Watcher;
 use objc2::rc::Retained;
@@ -31,7 +31,7 @@ use crate::macos;
 use crate::new_task::{FolderTimes, wrapped_index};
 use crate::theme::{self, MONO_FONT, Theme};
 use crate::zoom::{self, px};
-use new_task_sheet::{NEW_TASK_PANEL_HEIGHT, NewTaskSheet};
+use new_task_sheet::NewTaskSheet;
 
 const DEFAULT_REM_SIZE: f32 = 16.0;
 const PANEL_WIDTH: f64 = 440.0;
@@ -229,6 +229,7 @@ pub struct BoardView {
     golem: Option<Arc<Golem>>,
     tray_icon: TrayIcon,
     panel: Option<Retained<NSWindow>>,
+    window_handle: AnyWindowHandle,
     focus_handle: FocusHandle,
     list_scroll: ScrollHandle,
     error_scroll: ScrollHandle,
@@ -264,7 +265,7 @@ pub struct BoardView {
     copied_id: Option<SharedString>,
     /// The window's text system and font, kept from the last frame to measure wrapping.
     text_measure: Option<TextMeasure>,
-    /// The panel size render last asked AppKit for, so content changes resize it once.
+    /// The panel's last size, so it only redraws for a new one.
     placed_size: Option<(f64, f64)>,
     pending: Option<Pending>,
     is_showing_help: bool,
@@ -391,6 +392,11 @@ impl BoardView {
                 }
             }),
             cx.observe_window_appearance(window, |_, _, cx| cx.notify()),
+            cx.observe_self(|this, cx| {
+                if this.new_task.is_some() && this.is_visible() {
+                    this.place(false, cx);
+                }
+            }),
         ];
         let tasks = vec![
             cx.spawn_in(window, async move |this, cx| {
@@ -456,6 +462,7 @@ impl BoardView {
             golem: None,
             tray_icon: macos::create_tray_icon(),
             panel: macos::native_window(window),
+            window_handle: window.window_handle(),
             focus_handle: cx.focus_handle(),
             list_scroll: ScrollHandle::new(),
             error_scroll: ScrollHandle::new(),
@@ -802,8 +809,8 @@ impl BoardView {
         let list_height = (longest as f64 * CARD_PITCH).max(EMPTY_LIST_HEIGHT);
         let minimum_height = if self.is_showing_help {
             HELP_PANEL_HEIGHT
-        } else if self.new_task.is_some() {
-            NEW_TASK_PANEL_HEIGHT
+        } else if let Some(sheet) = &self.new_task {
+            sheet.panel_height
         } else if self.palette.is_some() {
             self.palette_panel_height()
         } else {
@@ -821,17 +828,34 @@ impl BoardView {
         (height as f64).max(MIN_PANEL_HEIGHT)
     }
 
-    /// Moves the panel under the menu bar item, then shows it if asked. AppKit applies the
-    /// frame on the next turn of the run loop, because GPUI can't take a resize mid-update.
+    /// Resizes the panel under the menu bar item if its size changed and draws it there, then
+    /// shows it if asked. This runs on the next turn of the run loop, because GPUI can't take a
+    /// resize mid-update.
     fn place(&self, is_showing: bool, cx: &mut Context<Self>) {
         let Some(panel) = self.panel.clone() else {
             return;
         };
-        let (width, height) = self.panel_size();
-        let frame = macos::panel_frame(&self.tray_icon, width, height);
-        cx.spawn(async move |_, _| {
+        let window_handle = self.window_handle;
+        let is_measuring = self.new_task.is_some();
+        cx.spawn(async move |this, cx| {
+            if is_measuring {
+                // Drawing measures the prompt without putting it on screen, so the panel grows
+                // before a prompt too tall for it shows.
+                let _ = cx.update_window(window_handle, |_, window, cx| window.draw(cx).clear(cx));
+            }
+            let Ok(frame) = this.update(cx, |this, cx| {
+                let size = this.panel_size();
+                if !is_showing && this.placed_size == Some(size) {
+                    return None;
+                }
+                this.placed_size = Some(size);
+                cx.notify();
+                macos::panel_frame(&this.tray_icon, size.0, size.1)
+            }) else {
+                return;
+            };
             if let Some(frame) = frame {
-                panel.setFrame_display(frame, true);
+                macos::resize_panel(&panel, frame);
             }
             if is_showing {
                 macos::show_panel(&panel);
@@ -4974,9 +4998,7 @@ impl Render for BoardView {
         }
         self.reset_view_if_task_changed();
         window.set_rem_size(px(DEFAULT_REM_SIZE));
-        let size = self.panel_size();
-        if self.is_visible() && self.placed_size != Some(size) {
-            self.placed_size = Some(size);
+        if self.is_visible() && self.placed_size != Some(self.panel_size()) {
             self.place(false, cx);
         }
         let side = div()

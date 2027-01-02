@@ -1,8 +1,10 @@
-//! The new task prompt's contents: its steps, folder and timing, and the golem run they make.
+//! The new task prompt's contents: its steps, folder, agent and timing, and the golem run they
+//! make.
 
 use std::collections::HashMap;
 use std::path::Path;
 
+use crate::agent_controls::{AgentControls, AgentPicks, BACKENDS, Model, ModelCatalog};
 use crate::alias::{self, Alias, AliasTiming, Expansion, GolemConfig};
 use crate::board;
 use crate::ledger::Tasks;
@@ -29,6 +31,9 @@ impl TextInput {
 pub enum Field {
     Step(usize),
     Folder,
+    Backend,
+    Model,
+    Effort,
     Timing,
 }
 
@@ -51,9 +56,9 @@ pub struct RunRequest {
 }
 
 #[derive(Default)]
-pub struct FolderPicker {
+pub struct Picker {
     pub query: TextInput,
-    /// The highlighted row: a matching folder, or after them the row for the folder dialog.
+    /// The highlighted row. The folder picker's last row opens the folder dialog.
     pub index: usize,
 }
 
@@ -68,7 +73,10 @@ pub struct NewTask {
     folder_times: FolderTimes,
     /// `None` until one is picked.
     pub folder: Option<String>,
-    pub folder_picker: Option<FolderPicker>,
+    pub folder_picker: Option<Picker>,
+    pub catalog: ModelCatalog,
+    agent_picks: AgentPicks,
+    pub model_picker: Option<Picker>,
     pub timing: Timing,
     pub time: TextInput,
     pub match_index: usize,
@@ -125,7 +133,7 @@ pub fn folder_text(folder: &str) -> (String, String) {
 }
 
 impl NewTask {
-    pub fn new(id: u64, config: GolemConfig) -> NewTask {
+    pub fn new(id: u64, config: GolemConfig, catalog: ModelCatalog) -> NewTask {
         NewTask {
             id,
             config,
@@ -135,6 +143,9 @@ impl NewTask {
             folder_times: FolderTimes::new(),
             folder: None,
             folder_picker: None,
+            catalog,
+            agent_picks: AgentPicks::default(),
+            model_picker: None,
             timing: Timing::Now,
             time: TextInput::default(),
             match_index: 0,
@@ -185,9 +196,9 @@ impl NewTask {
     pub fn open_folder_picker(&mut self, highlighted: Option<&str>) {
         self.folder_picker = None;
         let index = (self.folder_matches().iter()).position(|folder| Some(*folder) == highlighted);
-        self.folder_picker = Some(FolderPicker {
+        self.folder_picker = Some(Picker {
             index: index.unwrap_or(0),
-            ..FolderPicker::default()
+            ..Picker::default()
         });
     }
 
@@ -216,21 +227,151 @@ impl NewTask {
         matches.into_iter().map(|(folder, _)| folder).collect()
     }
 
-    pub fn move_folder_highlight(&mut self, delta: isize) {
-        let row_count = self.folder_matches().len() + 1;
-        if let Some(picker) = self.folder_picker.as_mut() {
+    // ---- pickers ----------------------------------------------------------------------------
+
+    /// The open picker, which covers the prompt.
+    pub fn picker(&self) -> Option<&Picker> {
+        self.folder_picker.as_ref().or(self.model_picker.as_ref())
+    }
+
+    pub fn picker_mut(&mut self) -> Option<&mut Picker> {
+        self.folder_picker.as_mut().or(self.model_picker.as_mut())
+    }
+
+    pub fn move_picker_highlight(&mut self, delta: isize) {
+        let row_count = if self.folder_picker.is_some() {
+            self.folder_matches().len() + 1
+        } else {
+            self.model_matches().len()
+        };
+        if let Some(picker) = self.picker_mut().filter(|_| row_count > 0) {
             picker.index = wrapped_index(picker.index, delta, row_count);
         }
+    }
+
+    // ---- agent ------------------------------------------------------------------------------
+
+    pub fn agent_controls(&self) -> AgentControls<'_> {
+        AgentControls::new(
+            &self.agent_picks,
+            &self.config.default_backend,
+            &self.expansion().unwrap_or_default(),
+            &self.catalog,
+        )
+    }
+
+    /// Forgets the picked model and effort when the controls no longer offer them.
+    fn drop_unoffered_picks(&mut self) {
+        let controls = self.agent_controls();
+        let model = controls.picked_model.map(|model| model.slug.clone());
+        let effort = controls.picked_effort.map(|level| level.id.clone());
+        self.agent_picks.model = model;
+        self.agent_picks.effort = effort;
+    }
+
+    pub fn pick_backend(&mut self, index: usize) {
+        self.agent_picks.backend = Some(BACKENDS[index].to_string());
+        self.drop_unoffered_picks();
+    }
+
+    pub fn move_backend(&mut self, delta: isize) {
+        let backend = self.agent_controls().backend;
+        let index = BACKENDS.iter().position(|name| *name == backend);
+        self.pick_backend(wrapped_index(index.unwrap_or(0), delta, BACKENDS.len()));
+    }
+
+    fn set_model(&mut self, slug: String) {
+        self.agent_picks.model = Some(slug);
+        self.drop_unoffered_picks();
+    }
+
+    /// Picks a suggested model, or opens the full list from the choice after them.
+    pub fn pick_suggested_model(&mut self, index: usize) {
+        let controls = self.agent_controls();
+        match controls.suggested_models.get(index) {
+            Some(model) => {
+                let slug = model.slug.clone();
+                self.set_model(slug);
+            }
+            None => self.open_model_picker(),
+        }
+    }
+
+    pub fn move_model(&mut self, delta: isize) {
+        let controls = self.agent_controls();
+        let slug = controls.model.map(|model| &model.slug);
+        let index = (controls.suggested_models.iter()).position(|model| Some(&model.slug) == slug);
+        let count = controls.suggested_models.len();
+        self.pick_suggested_model(next_index(index, delta, count));
+    }
+
+    pub fn pick_effort(&mut self, index: usize) {
+        let id = self.agent_controls().effort_levels[index].id.clone();
+        self.agent_picks.effort = Some(id);
+    }
+
+    pub fn move_effort(&mut self, delta: isize) {
+        let controls = self.agent_controls();
+        let id = controls.effort.map(|level| &level.id);
+        let index = (controls.effort_levels.iter()).position(|level| Some(&level.id) == id);
+        let count = controls.effort_levels.len();
+        self.pick_effort(next_index(index, delta, count));
+    }
+
+    /// The models that match the picker's search, which covers older versions too.
+    pub fn model_matches(&self) -> Vec<&Model> {
+        let controls = self.agent_controls();
+        let query = self.model_picker.as_ref().map(|picker| &picker.query.text);
+        let query = query.map_or(String::new(), |query| query.trim().to_lowercase());
+        if query.is_empty() {
+            return controls.listed_models;
+        }
+        let is_match = |text: &str| text.to_lowercase().contains(&query);
+        (controls.models.into_iter())
+            .filter(|model| is_match(&model.name) || is_match(&model.slug))
+            .collect()
+    }
+
+    pub fn open_model_picker(&mut self) {
+        self.model_picker = None;
+        let slug = self.agent_controls().model.map(|model| &model.slug);
+        let index = (self.model_matches().iter()).position(|model| Some(&model.slug) == slug);
+        self.model_picker = Some(Picker {
+            index: index.unwrap_or(0),
+            ..Picker::default()
+        });
+    }
+
+    /// Picks the model in this row of the picker, if the search left any.
+    pub fn pick_model(&mut self, index: usize) {
+        let Some(slug) = (self.model_matches().get(index)).map(|model| model.slug.clone()) else {
+            return;
+        };
+        self.model_picker = None;
+        self.set_model(slug);
     }
 
     // ---- fields -----------------------------------------------------------------------------
 
     /// The folder comes first, so Shift-Tab from the prompt reaches it.
     fn fields(&self) -> Vec<Field> {
+        let controls = self.agent_controls();
+        let is_model_open = controls.locked_model.is_none() && !controls.models.is_empty();
+        let is_effort_open = controls.locked_effort.is_none() && !controls.effort_levels.is_empty();
+        let agent = [
+            (Field::Backend, !controls.is_backend_locked),
+            (Field::Model, is_model_open),
+            (Field::Effort, is_effort_open),
+        ];
+        let agent = (agent.into_iter()).filter_map(|(field, is_open)| is_open.then_some(field));
         let steps = (0..self.steps.len()).map(Field::Step);
         let timing = (self.locked_timing().is_none()).then_some(Field::Timing);
         let folder = (!self.is_folder_locked()).then_some(Field::Folder);
-        (folder.into_iter()).chain(steps).chain(timing).collect()
+        (folder.into_iter())
+            .chain(steps)
+            .chain(agent)
+            .chain(timing)
+            .collect()
     }
 
     pub fn move_field(&mut self, delta: isize) {
@@ -249,24 +390,24 @@ impl NewTask {
     }
 
     pub fn input(&self) -> Option<&TextInput> {
-        if let Some(picker) = &self.folder_picker {
+        if let Some(picker) = self.picker() {
             return Some(&picker.query);
         }
         match self.field {
             Field::Step(index) => self.steps.get(index),
             Field::Timing if self.timing == Timing::At => Some(&self.time),
-            Field::Folder | Field::Timing => None,
+            _ => None,
         }
     }
 
     pub fn input_mut(&mut self) -> Option<&mut TextInput> {
-        if let Some(picker) = &mut self.folder_picker {
-            return Some(&mut picker.query);
+        if self.picker().is_some() {
+            return self.picker_mut().map(|picker| &mut picker.query);
         }
         match self.field {
             Field::Step(index) => self.steps.get_mut(index),
             Field::Timing if self.timing == Timing::At => Some(&mut self.time),
-            Field::Folder | Field::Timing => None,
+            _ => None,
         }
     }
 
@@ -274,7 +415,7 @@ impl NewTask {
     pub fn add_step(&mut self) {
         let index = match self.field {
             Field::Step(index) => index + 1,
-            Field::Folder | Field::Timing => self.steps.len(),
+            _ => self.steps.len(),
         };
         self.steps.insert(index, TextInput::default());
         self.field = Field::Step(index);
@@ -361,8 +502,10 @@ impl NewTask {
                 alias::split_words(&format!("{text}{quote}"), alias::SHELL_QUOTE_ESCAPES)
             })
             .unwrap_or_default();
-        let (arguments, _) = alias::split_agent_arguments(&words);
-        Some(alias.expand(arguments, self.folder.as_deref().map(Path::new)))
+        let (arguments, agent_arguments) = alias::split_agent_arguments(&words);
+        let mut expansion = alias.expand(arguments, self.folder.as_deref().map(Path::new));
+        (expansion.agent_arguments).extend_from_slice(agent_arguments);
+        Some(expansion)
     }
 
     /// The timing the alias sets, which the timing control can't change.
@@ -391,6 +534,10 @@ impl NewTask {
 
     /// The golem run for this task in `folder`, or why it can't be made.
     pub fn run_request(&self, folder: &str) -> Result<RunRequest, String> {
+        let controls = self.agent_controls();
+        if let Some(argument) = controls.unsupported_argument {
+            return Err(format!("{} doesn't accept {argument}", controls.backend));
+        }
         let mut options: Vec<String> = (self.steps.iter().skip(1))
             .filter(|step| !step.is_blank())
             .map(|step| format!("--then={}", step.text))
@@ -402,13 +549,17 @@ impl NewTask {
                 Timing::At => Some(format!("--at={}", self.time.text.trim())),
             });
         }
+        if !controls.is_backend_locked && controls.backend != self.config.default_backend {
+            options.push(format!("--backend={}", controls.backend));
+        }
+        let picked_arguments = controls.agent_arguments();
         let folder = folder.to_string();
         let text = &self.steps[0].text;
         let Some(alias) = &self.alias else {
             return Ok(RunRequest {
                 folder,
                 prompt: Some(text.clone()),
-                arguments: options,
+                arguments: with_agent_arguments(options, picked_arguments),
             });
         };
         let words =
@@ -421,33 +572,48 @@ impl NewTask {
         let mut arguments = vec![alias.name.clone()];
         arguments.extend(alias_arguments.iter().cloned());
         arguments.extend(options);
-        if !agent_arguments.is_empty() {
-            arguments.push(alias::AGENT_ARGUMENTS_SEPARATOR.to_string());
-            arguments.extend(agent_arguments.iter().cloned());
-        }
+        let agent_arguments = [agent_arguments, &picked_arguments].concat();
         Ok(RunRequest {
             folder,
             prompt: None,
-            arguments,
+            arguments: with_agent_arguments(arguments, agent_arguments),
         })
     }
+}
+
+fn with_agent_arguments(mut arguments: Vec<String>, agent_arguments: Vec<String>) -> Vec<String> {
+    if !agent_arguments.is_empty() {
+        arguments.push(alias::AGENT_ARGUMENTS_SEPARATOR.to_string());
+        arguments.extend(agent_arguments);
+    }
+    arguments
 }
 
 pub fn wrapped_index(index: usize, delta: isize, count: usize) -> usize {
     (index as isize + delta).rem_euclid(count as isize) as usize
 }
 
+/// The choice to move to, which is at either end when none is highlighted.
+fn next_index(current: Option<usize>, delta: isize, count: usize) -> usize {
+    let start = if delta > 0 { count - 1 } else { 0 };
+    wrapped_index(current.unwrap_or(start), delta, count)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agent_controls;
     use crate::ledger::Task;
 
-    const ALIASES: &str = "[aliases]\nimpl = 'run \"/impl {1}\" --then /review'\n\
+    const CONFIG: &str = "default_backend = 't3'\n[aliases]\nimpl = 'run \"/impl {1}\" --then /review'\n\
         impl-now = 'run \"/impl {1}\" --now'\n\
-        fixed = '-C /missing/work run x'\nnested = '-C {1} run --file notes.md'\n";
+        fixed = '-C /missing/work run x'\nnested = '-C {1} run --file notes.md'\n\
+        astra = 'run --backend codex x -- --model gpt-6-astra'\n\
+        deep = 'run x -- --effort high'\n";
 
     fn new_task(steps: &[&str]) -> NewTask {
-        let mut new_task = NewTask::new(1, alias::parse_config(ALIASES));
+        let config = alias::parse_config(CONFIG);
+        let mut new_task = NewTask::new(1, config, agent_controls::tests::catalog());
         new_task.steps = (steps.iter())
             .map(|text| TextInput {
                 text: text.to_string(),
@@ -519,6 +685,146 @@ mod tests {
         let mut unclosed = new_task(&["impl don't"]);
         pick_alias(&mut unclosed, "impl");
         assert!(unclosed.run_request("/work").is_err());
+    }
+
+    fn pick_model(new_task: &mut NewTask, slug: &str) {
+        new_task.open_model_picker();
+        new_task.model_picker.as_mut().unwrap().query.text = slug.to_string();
+        new_task.pick_model(0);
+    }
+
+    fn pick_effort(new_task: &mut NewTask, id: &str) {
+        let index =
+            (new_task.agent_controls().effort_levels.iter()).position(|level| level.id == id);
+        new_task.pick_effort(index.unwrap());
+    }
+
+    fn pick_backend(new_task: &mut NewTask, backend: &str) {
+        let index = BACKENDS.iter().position(|name| *name == backend);
+        new_task.pick_backend(index.unwrap());
+    }
+
+    fn queued_arguments(new_task: &NewTask) -> String {
+        new_task.run_request("/work").unwrap().arguments.join(" ")
+    }
+
+    #[test]
+    fn picked_backend_model_and_effort_are_queued_as_that_backends_arguments() {
+        for (backend, model, effort, arguments) in [
+            (
+                "claude",
+                "claude-opus-5-5",
+                "high",
+                "--then=check --backend=claude -- --model claude-opus-5-5 --effort high",
+            ),
+            (
+                "codex",
+                "gpt-6-astra",
+                "ultra",
+                "--then=check --backend=codex -- --model gpt-6-astra -c model_reasoning_effort=ultra",
+            ),
+            (
+                "t3",
+                "gpt-6-astra",
+                "ultra",
+                "--then=check -- --provider codex --model gpt-6-astra --effort ultra",
+            ),
+        ] {
+            let mut new_task = new_task(&["fix it", "check"]);
+            pick_backend(&mut new_task, backend);
+            pick_model(&mut new_task, model);
+            pick_effort(&mut new_task, effort);
+            assert_eq!(queued_arguments(&new_task), arguments);
+        }
+    }
+
+    #[test]
+    fn changing_the_backend_or_model_resets_what_it_does_not_offer() {
+        let mut new_task = new_task(&["fix it"]);
+        pick_model(&mut new_task, "claude-opus-5-5");
+        pick_effort(&mut new_task, "high");
+        pick_backend(&mut new_task, "claude");
+        assert_eq!(
+            queued_arguments(&new_task),
+            "--backend=claude -- --model claude-opus-5-5 --effort high"
+        );
+        pick_backend(&mut new_task, "codex");
+        pick_backend(&mut new_task, "t3");
+        assert_eq!(queued_arguments(&new_task), "");
+        pick_effort(&mut new_task, "high");
+        pick_model(&mut new_task, "claude-haiku-4-5");
+        assert!(!new_task.fields().contains(&Field::Effort));
+        pick_model(&mut new_task, "claude-opus-5-5");
+        assert_eq!(
+            queued_arguments(&new_task),
+            "-- --provider claude --model claude-opus-5-5"
+        );
+    }
+
+    #[test]
+    fn only_claudes_defaults_are_passed() {
+        for (text, backend, arguments) in [
+            ("fix it", "t3", ""),
+            ("fix it", "codex", "--backend=codex"),
+            (
+                "fix it",
+                "claude",
+                "--backend=claude -- --model claude-opus-5-6 --effort medium",
+            ),
+            (
+                "deep",
+                "claude",
+                "deep --backend=claude -- --model claude-opus-5-6",
+            ),
+        ] {
+            let mut new_task = new_task(&[text]);
+            if text == "deep" {
+                pick_alias(&mut new_task, text);
+            }
+            pick_backend(&mut new_task, backend);
+            assert_eq!(queued_arguments(&new_task), arguments);
+        }
+    }
+
+    #[test]
+    fn alias_locks_the_backend_model_and_effort_it_sets() {
+        let mut astra = new_task(&["astra"]);
+        pick_backend(&mut astra, "t3");
+        pick_model(&mut astra, "claude-opus-5-5");
+        pick_alias(&mut astra, "astra");
+        assert_eq!(astra.agent_controls().backend, "codex");
+        assert_eq!(
+            astra.fields(),
+            [Field::Folder, Field::Step(0), Field::Effort, Field::Timing]
+        );
+        pick_effort(&mut astra, "ultra");
+        assert_eq!(
+            queued_arguments(&astra),
+            "astra -- -c model_reasoning_effort=ultra"
+        );
+
+        let mut deep = new_task(&["deep"]);
+        pick_alias(&mut deep, "deep");
+        pick_model(&mut deep, "claude-opus-5-5");
+        assert!(!deep.fields().contains(&Field::Effort));
+        assert_eq!(
+            queued_arguments(&deep),
+            "deep -- --provider claude --model claude-opus-5-5"
+        );
+    }
+
+    #[test]
+    fn alias_arguments_the_picked_backend_lacks_are_rejected() {
+        for (text, backend) in [
+            ("impl 1 -- --effort high", "codex"),
+            ("impl 1 -- -m gpt-6-astra", "claude"),
+            ("impl 1 -- -c model_reasoning_effort=high", "claude"),
+        ] {
+            let mut new_task = new_task(&[text]);
+            pick_alias(&mut new_task, "impl");
+            pick_backend(&mut new_task, backend);
+            assert!(new_task.run_request("/work").is_err(), "{text}");
+        }
     }
 
     #[test]
