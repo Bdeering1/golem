@@ -173,7 +173,7 @@ impl BoardView {
             });
             self.fetch_t3_folders(cx);
         }
-        self.place(false, cx);
+        cx.notify();
     }
 
     pub(super) fn refresh_new_task_sources(&mut self, cx: &mut Context<Self>) {
@@ -212,22 +212,19 @@ impl BoardView {
 
     /// Grows the panel to fit the prompt. It doesn't shrink again until the prompt closes, so it
     /// stays still while alias matches come and go.
-    fn fit_panel_to_prompt(&mut self, prompt_height: Pixels, cx: &mut Context<Self>) {
+    fn fit_panel_to_prompt(&mut self, prompt_height: Pixels) {
         let height = f64::from(f32::from(prompt_height) / zoom::factor() + SHEET_TOP * 2.)
             .ceil()
             .min(PANEL_HEIGHT);
-        let Some(sheet) = self.new_task.as_mut() else {
-            return;
-        };
-        if height > sheet.panel_height {
-            sheet.panel_height = height;
-            self.place(false, cx);
+        if let Some(sheet) = self.new_task.as_mut() {
+            sheet.panel_height = sheet.panel_height.max(height);
         }
     }
 
     fn close_new_task(&mut self, cx: &mut Context<Self>) {
         self.new_task = None;
         self.place(false, cx);
+        cx.notify();
     }
 
     // ---- actions ----------------------------------------------------------------------------
@@ -1034,8 +1031,8 @@ impl BoardView {
             self.scrim(theme)
                 .when(!is_picking, |this| {
                     this.on_children_prepainted(cx.processor(
-                        |this, bounds: Vec<Bounds<Pixels>>, _, cx| {
-                            this.fit_panel_to_prompt(bounds[0].size.height, cx);
+                        |this, bounds: Vec<Bounds<Pixels>>, _, _| {
+                            this.fit_panel_to_prompt(bounds[0].size.height);
                         },
                     ))
                 })
