@@ -7,6 +7,7 @@ from typing import NotRequired, TypedDict, cast
 
 from golem import chains, ledger, spawn
 from golem.backends import registry
+from golem.worktrees import git
 
 HOOK_STOP_TIMEOUT_SECONDS = 30
 HOOK_ARGUMENT_STOP = "stop"
@@ -22,6 +23,8 @@ HOOK_FAILURE_SUFFIX = " || exit 1"
 HOOK_COMMAND_SUFFIXES = tuple(
     f" _hook {argument}{HOOK_FAILURE_SUFFIX}" for argument in HOOK_EVENT_ARGUMENTS.values()
 )
+# Arguments are the file of session IDs with a running follow-up, then the command to run.
+PRE_TOOL_USE_SCRIPT = 'input=$(cat); printf %s "$input" | grep -qFf "$1" 2>/dev/null || exit 0; shift; printf %s "$input" | "$@"'
 HOOK_TOOL_MATCHER = "Edit|Write|MultiEdit|NotebookEdit|Bash"
 
 
@@ -30,9 +33,12 @@ class LocalSettings(TypedDict):
 
 
 def hook_command_line(argument: str) -> str:
-    state_home = shlex.quote(str(ledger.state_directory().parent))
-    command = shlex.join([*spawn.golem_command(), "_hook", argument])
-    return f"XDG_STATE_HOME={state_home} {command}{HOOK_FAILURE_SUFFIX}"
+    state_home = f"XDG_STATE_HOME={ledger.state_directory().parent}"
+    command = ["/usr/bin/env", state_home, *spawn.golem_command(), "_hook", argument]
+    if argument == HOOK_ARGUMENT_PRE_TOOL_USE:
+        sessions_path = str(ledger.follow_up_sessions_path())
+        command = ["/bin/sh", "-c", PRE_TOOL_USE_SCRIPT, "sh", sessions_path, *command]
+    return f"{shlex.join(command)}{HOOK_FAILURE_SUFFIX}"
 
 
 def hook_group(event: str) -> ledger.JsonObject:
@@ -101,13 +107,15 @@ def groups_without_golem_entries(groups: list[object]) -> list[object]:
 
 
 def install_hooks(directory: str) -> None:
-    if not Path(directory).is_dir():
-        return
-    path = local_settings_path(directory)
+    if Path(directory).is_dir():
+        add_hooks(local_settings_path(directory))
+
+
+def add_hooks(path: Path) -> bool:
     settings = read_local_settings(path)
     if settings is None:
         print(f"golem: hooks not installed: {path} is not usable settings", file=sys.stderr)
-        return
+        return False
     hooks = settings.setdefault("hooks", {})
     is_changed = False
     for event in HOOK_EVENT_ARGUMENTS:
@@ -119,21 +127,28 @@ def install_hooks(directory: str) -> None:
         hooks[event] = [*groups_without_golem_entries(groups), current_group]
         is_changed = True
     if not is_changed:
-        return
+        return True
     try:
         path.parent.mkdir(exist_ok=True)
         save_local_settings(path, settings)
+        git.exclude_from_status(str(path.parent), f"**/{path.parent.name}/{path.name}")
     except OSError as error:
         print(f"golem: hooks not installed: {error}", file=sys.stderr)
+        return False
+    return True
 
 
 def remove_hooks(directory: str) -> None:
     path = local_settings_path(directory)
-    if not path.exists():
-        return
-    settings = read_local_settings(path)
+    if delete_hooks(path) and not path.exists():
+        with suppress(OSError):
+            path.parent.rmdir()
+
+
+def delete_hooks(path: Path) -> bool:
+    settings = read_local_settings(path) if path.exists() else None
     if settings is None:
-        return
+        return False
     hooks = settings.get("hooks", {})
     is_changed = False
     for event in HOOK_EVENT_ARGUMENTS:
@@ -147,19 +162,18 @@ def remove_hooks(directory: str) -> None:
         else:
             del hooks[event]
     if not is_changed:
-        return
+        return False
     if not hooks:
         del settings["hooks"]
     try:
         if settings:
             save_local_settings(path, settings)
-            return
-        path.unlink()
+        else:
+            path.unlink()
     except OSError as error:
         print(f"golem: hooks not removed: {error}", file=sys.stderr)
-        return
-    with suppress(OSError):
-        path.parent.rmdir()
+        return False
+    return True
 
 
 def has_pending_follow_up(tasks: ledger.Tasks, task_id: str) -> bool:

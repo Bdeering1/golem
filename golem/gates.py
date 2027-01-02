@@ -126,7 +126,7 @@ def session_task_id(tasks: ledger.Tasks, session_id: str | None) -> str | None:
         (
             task_id
             for task_id, task in tasks.items()
-            if session_id in {task.get("session_id"), task.get("native_session_id")}
+            if session_id in ledger.agent_session_ids(task)
         ),
         None,
     )

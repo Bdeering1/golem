@@ -100,6 +100,14 @@ def test_unusable_hook_settings_are_left_alone(
     assert "hooks not installed" in capsys.readouterr().err
 
 
+def test_hook_settings_are_hidden_from_git_status(git_repository):
+    claude_hooks.install_hooks(str(git_repository))
+
+    assert claude_hooks.local_settings_path(str(git_repository)).exists()
+    status = support.git_output(git_repository, "status", "--porcelain", "--untracked-files=all")
+    assert status == ""
+
+
 def write_settings(settings):
     settings_file().parent.mkdir()
     settings_file().write_text(json.dumps(settings), encoding="utf-8")
@@ -227,6 +235,7 @@ def test_hook_commands_run_without_path_or_state_environment(ledger_path):
             ),
         },
     )
+    ledger.save_tasks(ledger.load_tasks())
     claude_hooks.sync_hooks(str(Path.cwd()))
     hooks = json.loads(settings_file().read_text(encoding="utf-8"))["hooks"]
     command = hooks["PreToolUse"][0]["hooks"][0]["command"]

@@ -26,7 +26,7 @@ from golem import (
     usage_windows,
     working_threads,
 )
-from golem.backends import claude_hooks, t3
+from golem.backends import claude_hooks, codex_hooks, t3
 from golem.worktrees import branch_pull_requests, worktree_cleanup
 
 LAUNCH_AGENT_ERROR = "golem: the agent is not installed or is out of date; run golem agent install"
@@ -198,6 +198,8 @@ def run_launch_agent_pass() -> list[subprocess.Popen[bytes]]:
             due_tasks.append((executor_task_id, tasks[executor_task_id].copy()))
     for directory in hook_directories:
         claude_hooks.sync_hooks(directory)
+    if failed_tasks:
+        codex_hooks.remove_unneeded_hooks()
     notifications.notify_failed_tasks(failed_tasks)
     processes: list[subprocess.Popen[bytes]] = []
     for task_id, task in due_tasks:

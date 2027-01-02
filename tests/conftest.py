@@ -124,6 +124,45 @@ record("args", "\\x1e\\n" + "\\n".join(sys.argv[1:]) + "\\n")
 record("api-keys", f"{{int('OPENAI_API_KEY' in os.environ)}} {{int('CODEX_API_KEY' in os.environ)}}\\n")
 record("home", os.environ.get("CODEX_HOME", "") + "\\n")
 
+config_path = os.path.join(
+    os.environ.get("CODEX_HOME") or os.path.expanduser("~/.codex"), "fake-config.json"
+)
+
+def config():
+    if not os.path.exists(config_path):
+        return {{"projects": {{}}, "hooks.state": {{}}}}
+    return json.load(open(config_path, encoding="utf-8"))
+
+def write_config(edits):
+    updated = config()
+    for edit in edits:
+        updated[edit["keyPath"]].update(edit["value"])
+    os.makedirs(os.path.dirname(config_path), exist_ok=True)
+    json.dump(updated, open(config_path, "w", encoding="utf-8"))
+
+def listed_hooks(cwd):
+    checkout = cwd
+    if os.path.isfile(cwd + "/.git"):
+        git_directory = open(cwd + "/.git", encoding="utf-8").read().removeprefix("gitdir: ")
+        checkout = git_directory.split("/.git/")[0]
+    hooks_path = checkout + "/.codex/hooks.json"
+    is_trusted = config()["projects"].get(checkout, {{}}).get("trust_level") == "trusted"
+    if not is_trusted or not os.path.isdir(cwd + "/.codex") or not os.path.exists(hooks_path):
+        return []
+    hooks = []
+    for event, groups in json.load(open(hooks_path, encoding="utf-8"))["hooks"].items():
+        for index, group in enumerate(groups):
+            key = f"{{hooks_path}}:{{event}}:{{index}}:0"
+            command = group["hooks"][0]["command"]
+            trusted_hash = config()["hooks.state"].get(key, {{}}).get("trusted_hash")
+            hooks.append({{
+                "key": key,
+                "command": command,
+                "currentHash": "hash of " + command,
+                "trustStatus": "trusted" if trusted_hash == "hash of " + command else "untrusted",
+            }})
+    return hooks
+
 if sys.argv[1:2] == ["app-server"]:
     account = {{"account": {{"type": "chatgpt"}}, "requiresOpenaiAuth": True}}
     rate_limits = {{"rateLimits": {{"primary": {{"usedPercent": 0, "resetsAt": None}}, "secondary": None}}}}
@@ -147,6 +186,14 @@ if sys.argv[1:2] == ["app-server"]:
             response = {{"id": request["id"], "result": account}}
         elif request["method"] == "account/rateLimits/read":
             response = {{"id": request["id"], "result": rate_limits}}
+        elif request["method"] == "config/read":
+            response = {{"id": request["id"], "result": {{"config": config()}}}}
+        elif request["method"] == "config/batchWrite":
+            write_config(request["params"]["edits"])
+            response = {{"id": request["id"], "result": {{"status": "ok"}}}}
+        elif request["method"] == "hooks/list":
+            entries = [{{"cwd": cwd, "hooks": listed_hooks(cwd)}} for cwd in request["params"]["cwds"]]
+            response = {{"id": request["id"], "result": {{"data": entries}}}}
         else:
             response = {{"id": request["id"], "result": {{}}}}
         if os.environ.get("GOLEM_CODEX_BATCH_RESPONSES"):
@@ -160,6 +207,8 @@ if sys.argv[1:2] == ["app-server"]:
     sys.exit(0)
 
 record("cwd", os.getcwd() + "\\n")
+trusted_commands = [h["command"] for h in listed_hooks(os.getcwd()) if h["trustStatus"] == "trusted"]
+record("session-hooks", json.dumps(trusted_commands) + "\\n")
 
 if sys.argv[1:2] == ["resume"]:
     sys.exit(0)
@@ -258,6 +307,7 @@ def fake_commands(monkeypatch, tmp_path, fake_bin_path):
             "codex-stdin",
             "codex-api-keys",
             "codex-home",
+            "codex-session-hooks",
             "launchctl-args",
             "open-args",
             "osascript-args",

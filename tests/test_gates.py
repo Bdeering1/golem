@@ -14,6 +14,7 @@ from golem.backends import claude, claude_hooks
 from tests import support
 
 NATIVE_SESSION_ID = "native-session"
+CODEX_THREAD_ID = "codex-thread"
 
 
 def gate_inputs(tmp_path):
@@ -326,6 +327,7 @@ def run_hook(monkeypatch, capsys, event, session_id, **payload_fields: str):
     [
         pytest.param(ledger.STATUS_BLOCKED, support.PARENT_SESSION, id="session"),
         pytest.param(ledger.STATUS_BLOCKED, NATIVE_SESSION_ID, id="native-session"),
+        pytest.param(ledger.STATUS_BLOCKED, CODEX_THREAD_ID, id="codex-thread"),
     ],
 )
 def test_stop_hook_continues_stopped_chain_when_gate_passes(
@@ -337,6 +339,7 @@ def test_stop_hook_continues_stopped_chain_when_gate_passes(
         gate=support.gate_command(tmp_path),
         gate_stop_reason=support.GATE_STOP_REASON,
         native_session_id=NATIVE_SESSION_ID,
+        thread_id=CODEX_THREAD_ID,
     )
 
     output = run_hook(

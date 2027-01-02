@@ -4,6 +4,7 @@ import typing
 from pathlib import Path
 
 from golem import accounts, ledger, migrations, task_ids, usage_windows
+from golem.backends import codex_hooks
 
 SNAPSHOT_PATH = Path(__file__).parent / "state_schema.json"
 UPDATE_COMMAND = "UPDATE_STATE_SCHEMA=1 uv run pytest tests/test_state_schema.py"
@@ -14,6 +15,7 @@ STORED_TYPES: dict[str, object] = {
     "accounts.json": accounts.AccountRecords,
     "usage_windows.json": usage_windows.UsageWindowRecords,
     "task_counters.json": task_ids.TaskCounters,
+    "codex_hooks.json": codex_hooks.AddedPaths,
 }
 
 

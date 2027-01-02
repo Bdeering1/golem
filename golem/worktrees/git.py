@@ -32,6 +32,20 @@ def git_common_directory(directory: str) -> str | None:
     return result.stdout.strip()
 
 
+def exclude_from_status(directory: str, pattern: str) -> None:
+    common_directory = git_common_directory(directory)
+    if common_directory is None:
+        return
+    exclude_path = Path(common_directory) / "info" / "exclude"
+    exclude_path.parent.mkdir(parents=True, exist_ok=True)
+    exclude_text = exclude_path.read_text(encoding="utf-8") if exclude_path.exists() else ""
+    if pattern in exclude_text.splitlines():
+        return
+    separator = "\n" if exclude_text and not exclude_text.endswith("\n") else ""
+    with exclude_path.open("a", encoding="utf-8") as exclude_file:
+        exclude_file.write(f"{separator}{pattern}\n")
+
+
 def git_has_head(directory: str) -> bool:
     return run_git(directory, "rev-parse", "--verify", "HEAD").returncode == 0
 

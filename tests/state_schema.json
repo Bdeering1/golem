@@ -315,6 +315,11 @@
       "dict",
       "str",
       "int"
+    ],
+    "codex_hooks.json": [
+      "dict",
+      "str",
+      "str"
     ]
   }
 }

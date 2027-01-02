@@ -237,14 +237,7 @@ def create_worktree(task_id: str, task: ledger.Task) -> str | None:
     if result.returncode:
         error = result.stderr.strip() or result.stdout.strip()
         return f"golem: could not create worktree: {error}"
-    common_directory = cast("str", git.git_common_directory(cwd))
-    exclude_path = Path(common_directory) / "info" / "exclude"
-    exclude_path.parent.mkdir(parents=True, exist_ok=True)
-    exclude_text = exclude_path.read_text(encoding="utf-8") if exclude_path.exists() else ""
-    if ".claude/worktrees/" not in exclude_text.splitlines():
-        separator = "\n" if exclude_text and not exclude_text.endswith("\n") else ""
-        with exclude_path.open("a", encoding="utf-8") as exclude_file:
-            exclude_file.write(f"{separator}.claude/worktrees/\n")
+    git.exclude_from_status(cwd, ".claude/worktrees/")
     record_created_worktree_owner(task_id, task)
     copy_worktree_include_files(cwd, worktree)
     return None

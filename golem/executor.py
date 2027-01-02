@@ -21,7 +21,7 @@ from golem import (
     task_setup,
     thread_settling,
 )
-from golem.backends import claude_hooks, common, registry, t3
+from golem.backends import claude_hooks, codex_hooks, common, registry, t3
 from golem.worktrees import branch_pull_requests, git, task_directories
 
 MAX_USAGE_LIMIT_RESUMES = 2
@@ -221,10 +221,19 @@ def drain_dependents(task_id: str, session_id: str) -> None:
     drained_task = ledger.load_tasks().get(task_id)
     if drained_task is not None:
         claude_hooks.sync_hooks(ledger.task_directory(drained_task))
+    codex_hooks.remove_unneeded_hooks()
+
+
+def install_codex_hooks(task_id: str, task: ledger.Task) -> None:
+    if not codex_hooks.is_hook_needed(ledger.load_tasks(), task_id):
+        return
+    if task_directories.prepare_worktree(task_id, task) is None:
+        codex_hooks.install_hooks(task_id)
 
 
 def execute_task(task_id: str, task: ledger.Task, lock_file_descriptors: tuple[int, ...]) -> int:
     try:
+        install_codex_hooks(task_id, task)
         outcome = registry.task_backend(task).run(task_id, task, lock_file_descriptors)
     except OSError as error:
         print(f"golem: could not execute task: {error}", file=sys.stderr)
