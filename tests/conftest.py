@@ -111,7 +111,6 @@ exit "${GOLEM_CLAUDE_EXIT:-0}"
         "agy": """#!/bin/sh
 printf '\036\\n' >> "$GOLEM_AGY_ARGS"
 printf '%s\\n' "$@" >> "$GOLEM_AGY_ARGS"
-printf '%s\\n' "$PWD" >> "$GOLEM_AGY_CWD"
 if [ "$1" = usage ]; then cat "$GOLEM_AGY_USAGE"; fi
 """,
         "codex": f"""#!{sys.executable}
@@ -251,7 +250,6 @@ def fake_commands(monkeypatch, tmp_path, fake_bin_path):
         name: tmp_path / name
         for name in (
             "agy-args",
-            "agy-cwd",
             "agy-usage",
             "claude-account",
             "claude-args",

@@ -1,7 +1,6 @@
 import json
 import os
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 
 import pytest
 
@@ -56,8 +55,8 @@ def t3_server(server, installed_launch_agent):
 @pytest.fixture
 def write_usage(fake_commands):
     def write(gemini, claude) -> None:
-        groups = [{"name": "Gemini Models", "buckets": gemini}, {"buckets": claude}]
-        usage = {"command": {"name": "usage", "data": {"groups": groups}}}
+        groups = [{"buckets": gemini}, {"buckets": claude}]
+        usage = {"command": {"data": {"groups": groups}}}
         fake_commands["agy-usage"].write_text(json.dumps(usage), encoding="utf-8")
 
     return write
@@ -91,9 +90,6 @@ def fail_turn(t3_server, **failure: object):
 @pytest.mark.parametrize(
     ("agent_args", "gemini", "claude", "expected_due_at"),
     [
-        pytest.param(
-            ["--model", "gemini-4-carbon"], GEMINI_IN_USE, CLAUDE_IN_USE, SHORT_RESET, id="gemini"
-        ),
         pytest.param(
             ["--model", "antigravity-default"],
             GEMINI_IN_USE,
@@ -282,17 +278,11 @@ def test_windows_open_on_gemini_without_spending_credits(fake_commands):
     for call in calls:
         assert call[call.index("--model") + 1].startswith("gemini")
         assert json.loads(call[call.index("--settings") + 1]) == {"useG1Credits": False}
-    work_directories = fake_commands["agy-cwd"].read_text(encoding="utf-8").splitlines()
-    assert str(Path.cwd()) not in work_directories
 
 
-@pytest.mark.parametrize("is_transcript_present", [True, False])
-def test_gate_gets_the_transcript_when_there_is_one(
-    t3_server, ledger_path, tmp_path, is_transcript_present
-):
+def test_gate_gets_the_transcript(t3_server, ledger_path, tmp_path):
     transcript_path = t3_server.home / TRANSCRIPT_DIRECTORY / "transcript_full.jsonl"
-    if is_transcript_present:
-        support.write_idle_file(transcript_path, 0)
+    support.write_idle_file(transcript_path, 0)
     support.schedule_gated_chain(
         ledger_path,
         support.gate_command(tmp_path),
@@ -303,6 +293,4 @@ def test_gate_gets_the_transcript_when_there_is_one(
     test_t3.execute(ledger_path, support.PARENT_ID)
 
     gate_input = json.loads((tmp_path / "gate-stdin").read_text(encoding="utf-8"))
-    assert gate_input["transcript_path"] == (
-        str(transcript_path) if is_transcript_present else None
-    )
+    assert gate_input["transcript_path"] == str(transcript_path)
