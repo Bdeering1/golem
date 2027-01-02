@@ -51,6 +51,14 @@ class ThreadArguments:
     model: str | None
     effort: str | None
 
+    @property
+    def driver(self) -> str:
+        return t3_code.INSTANCE_IDS[self.provider]
+
+    @property
+    def model_or_default(self) -> str:
+        return self.model or t3_code.default_model(self.driver)
+
 
 def thread_arguments(agent_args: list[str]) -> ThreadArguments:
     values: dict[str, str] = {}
@@ -79,8 +87,7 @@ def provider_id(agent_args: list[str]) -> str:
 
 def requested_model(agent_args: list[str]) -> str:
     arguments = thread_arguments(agent_args)
-    driver = t3_code.INSTANCE_IDS[arguments.provider]
-    return t3_code.model_slug(driver, arguments.model or t3_code.default_model(driver))
+    return t3_code.model_slug(arguments.driver, arguments.model_or_default)
 
 
 def is_antigravity_task(task: ledger.Task) -> bool:
@@ -98,9 +105,8 @@ def validate_run_arguments(agent_args: list[str]) -> None:
     arguments = thread_arguments(agent_args)
     if arguments.effort is None:
         return
-    driver = t3_code.INSTANCE_IDS[arguments.provider]
-    model = arguments.model or t3_code.default_model(driver)
-    levels = t3_code.effort_levels(driver, model)
+    model = arguments.model_or_default
+    levels = t3_code.effort_levels(arguments.driver, model)
     if levels is None or arguments.effort in levels:
         return
     if not levels:
@@ -162,8 +168,8 @@ def create_thread(
     instance: t3_code.ClaudeInstance | None,
 ) -> None:
     arguments = thread_arguments(task["agent_args"])
-    driver = t3_code.INSTANCE_IDS[arguments.provider]
-    model = arguments.model or t3_code.default_model(driver)
+    driver = arguments.driver
+    model = arguments.model_or_default
     t3_code.dispatch_command(
         origin,
         token,

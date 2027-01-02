@@ -120,6 +120,7 @@ class UsagePool:
                 common.USAGE_WINDOW_PROMPT,
             ],
             environment,
+            USAGE_TIMEOUT_SECONDS,
         )
 
 

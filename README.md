@@ -76,7 +76,7 @@ golem run "Fix the signup redirect" --backend codex --at 9pm
 golem run "Update the API docs" --at reset
 
 # Run a Codex task as a T3 Code thread (--provider can be claude (default), codex or antigravity)
-# Antigravity's usage limits need its `agy` CLI
+# Antigravity's usage limits need its `agy` CLI, signed in to the same account as T3 Code
 golem run "Fix the logout redirect"
   --backend t3
   -- --provider codex --model gpt-6-astra --effort high
