@@ -839,7 +839,7 @@ impl BoardView {
         let list = (sheet.picker_list("models"))
             .children(rows)
             .children(no_matches);
-        let search = self.render_search_row("model-query", "Search models", theme, cx);
+        let search = self.render_search_row("model-query", "Search all models", theme, cx);
         Some(div().flex().flex_col().min_h_0().child(search).child(list))
     }
 

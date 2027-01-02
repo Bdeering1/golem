@@ -50,7 +50,6 @@ pub struct Model {
     pub name: String,
     aliases: Vec<String>,
     is_default: bool,
-    is_legacy: bool,
     effort_levels: Vec<EffortLevel>,
 }
 
@@ -78,8 +77,6 @@ struct CachedModel {
     aliases: Vec<String>,
     #[serde(default)]
     is_default: bool,
-    #[serde(default)]
-    is_legacy: bool,
     capabilities: Option<Capabilities>,
 }
 
@@ -119,7 +116,6 @@ fn parse_models(provider: &Provider, text: &str) -> Vec<Model> {
                 name: model.name,
                 aliases: model.aliases,
                 is_default: model.is_default,
-                is_legacy: model.is_legacy,
                 effort_levels,
             }
         })
@@ -138,6 +134,17 @@ impl Model {
         (MODEL_BRANDS.iter())
             .find_map(|brand| self.name.strip_prefix(brand))
             .unwrap_or(&self.name)
+    }
+
+    /// Whether both are versions of one model, such as Opus. Only their names tell.
+    fn is_same_type(&self, other: &Model) -> bool {
+        let words = |model: &Model| -> Vec<String> {
+            (model.name.split([' ', '-']))
+                .filter(|word| !word.starts_with(|first: char| first.is_ascii_digit()))
+                .map(str::to_string)
+                .collect()
+        };
+        self.provider == other.provider && words(self) == words(other)
     }
 }
 
@@ -281,34 +288,39 @@ impl ModelCatalog {
             .or_else(|| levels.find(|level| level.is_default))
     }
 
-    /// The models to show without opening the full list: the default, then recently used and
-    /// starred ones, then T3 Code's current ones. A picked model that isn't one of them comes last.
-    fn suggested_models<'a>(
+    /// The models to list before a search: the default, then the latest of each type, with
+    /// recently used and starred types first. A picked model that isn't one of them comes last.
+    fn listed_models<'a>(
         &'a self,
         offered: &[&'a Model],
         default: Option<&'a Model>,
         picked: Option<&'a Model>,
     ) -> Vec<&'a Model> {
-        let named = (self.recent.iter().chain(&self.starred))
+        // T3 Code lists the versions of a model newest first.
+        let latest_of = |model: &Model| offered.iter().copied().find(|m| m.is_same_type(model));
+        let preferred = (self.recent.iter().chain(&self.starred))
             .filter_map(|name| offered.iter().copied().find(|model| model.is_named(name)));
-        let current = offered.iter().copied().filter(|model| !model.is_legacy);
-        let mut suggested: Vec<&Model> = Vec::new();
-        for model in default.into_iter().chain(named).chain(current) {
-            if suggested.len() == SUGGESTED_MODEL_LIMIT {
-                break;
-            }
-            if !suggested.iter().any(|other| other.slug == model.slug) {
-                suggested.push(model);
+        let latest = (preferred.chain(offered.iter().copied())).filter_map(latest_of);
+        let mut listed: Vec<&Model> = Vec::new();
+        for model in default.into_iter().chain(latest).chain(picked) {
+            if !listed.iter().any(|other| other.slug == model.slug) {
+                listed.push(model);
             }
         }
-        if let Some(picked) = picked
-            && !suggested.iter().any(|other| other.slug == picked.slug)
-        {
-            suggested.truncate(SUGGESTED_MODEL_LIMIT - 1);
-            suggested.push(picked);
-        }
-        suggested
+        listed
     }
+}
+
+/// The listed models that fit on the row, with a picked one that doesn't fit in the last spot.
+fn suggested_models<'a>(listed: &[&'a Model], picked: Option<&'a Model>) -> Vec<&'a Model> {
+    let mut suggested: Vec<&Model> = listed.iter().copied().take(SUGGESTED_MODEL_LIMIT).collect();
+    if let Some(picked) = picked
+        && !suggested.iter().any(|model| model.slug == picked.slug)
+    {
+        suggested.pop();
+        suggested.push(picked);
+    }
+    suggested
 }
 
 /// What was picked in the controls; `None` leaves the backend's default.
@@ -323,6 +335,8 @@ pub struct AgentControls<'a> {
     pub backend: String,
     pub is_backend_locked: bool,
     pub models: Vec<&'a Model>,
+    /// The models to list before a search.
+    pub listed_models: Vec<&'a Model>,
     pub suggested_models: Vec<&'a Model>,
     /// The locked, picked or default model, when it's one of T3 Code's.
     pub model: Option<&'a Model>,
@@ -409,6 +423,8 @@ impl<'a> AgentControls<'a> {
                 .or_else(|| model.and_then(|model| catalog.default_effort(backend, model))),
         };
 
+        let listed_models = catalog.listed_models(&models, default_model, picked_model);
+
         // golem checks a t3 task's arguments itself.
         let foreign_arguments: &[&'static str] = match backend {
             BACKEND_CLAUDE => &[
@@ -423,7 +439,8 @@ impl<'a> AgentControls<'a> {
         AgentControls {
             backend: backend.to_string(),
             is_backend_locked: expansion.backend.is_some(),
-            suggested_models: catalog.suggested_models(&models, default_model, picked_model),
+            suggested_models: suggested_models(&listed_models, picked_model),
+            listed_models,
             models,
             model,
             locked_model,
@@ -478,7 +495,7 @@ pub mod tests {
             "optionDescriptors": [{"id": "effort", "options": [
                 {"id": "medium", "label": "Medium", "isDefault": true},
                 {"id": "high", "label": "High"}]}]}},
-        {"slug": "claude-fable-5", "name": "Claude Fable 5", "isLegacy": true},
+        {"slug": "claude-fable-5", "name": "Claude Fable 5"},
         {"slug": "claude-haiku-4-5", "name": "Claude Haiku 4.5", "capabilities": {
             "optionDescriptors": [{"id": "thinking", "type": "boolean", "label": "Thinking"}]}},
         {"name": "No slug"}
@@ -604,50 +621,53 @@ pub mod tests {
     }
 
     #[test]
-    fn default_recent_starred_then_current_models_are_suggested() {
+    fn latest_of_each_type_is_listed_after_the_default_with_used_types_first() {
         let task = |model: &str, started_at: &str| Task {
             model: Some(model.to_string()),
             started_at: Some(started_at.to_string()),
             ..Task::default()
         };
         let tasks = Tasks::from([
-            ("a".into(), task("gpt-6-astra", "2026-01-01T00:00:00Z")),
-            ("b".into(), task("claude-opus-5-5", "2026-01-02T00:00:00Z")),
-            ("c".into(), task("claude-opus-5-6", "2026-01-03T00:00:00Z")),
+            ("a".into(), task("claude-opus-5-5", "2026-01-01T00:00:00Z")),
+            ("b".into(), task("gpt-6-astra", "2026-01-02T00:00:00Z")),
         ]);
         let used = ModelCatalog {
             recent: recent_models(&tasks),
-            starred: vec!["claude-fable-5".to_string()],
+            starred: vec!["claude-haiku-4-5".to_string()],
             ..catalog()
         };
-        for (catalog, backend, picked, expected) in [
+        let older_default = ModelCatalog {
+            defaults: vec![claude_defaults(
+                &serde_json::json!({"model": "claude-opus-5-5"}),
+            )],
+            ..catalog()
+        };
+        for (catalog, backend, picked, listed, suggested) in [
             (
                 &used,
                 "t3",
                 "",
-                "claude-opus-5-6 claude-opus-5-5 gpt-6-astra",
+                "claude-opus-5-6 gpt-6-astra claude-haiku-4-5 claude-fable-5",
+                "claude-opus-5-6 gpt-6-astra claude-haiku-4-5",
             ),
             (
                 &used,
                 "claude",
-                "",
-                "claude-opus-5-6 claude-opus-5-5 claude-fable-5",
+                "claude-opus-5-5",
+                "claude-opus-5-6 claude-haiku-4-5 claude-fable-5 claude-opus-5-5",
+                "claude-opus-5-6 claude-haiku-4-5 claude-opus-5-5",
             ),
             (
-                &used,
-                "claude",
-                "claude-haiku-4-5",
-                "claude-opus-5-6 claude-opus-5-5 claude-haiku-4-5",
-            ),
-            (
-                &catalog(),
+                &older_default,
                 "claude",
                 "",
-                "claude-opus-5-6 claude-opus-5-5 claude-haiku-4-5",
+                "claude-opus-5-5 claude-opus-5-6 claude-fable-5 claude-haiku-4-5",
+                "claude-opus-5-5 claude-opus-5-6 claude-fable-5",
             ),
         ] {
             let controls = controls(catalog, backend, picked, "");
-            assert_eq!(slugs(&controls.suggested_models), expected);
+            assert_eq!(slugs(&controls.listed_models), listed);
+            assert_eq!(slugs(&controls.suggested_models), suggested);
         }
     }
 

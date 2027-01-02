@@ -318,12 +318,16 @@ impl NewTask {
         self.pick_effort(next_index(index, delta, count));
     }
 
-    /// The models that match the picker's search.
+    /// The models that match the picker's search, which covers older versions too.
     pub fn model_matches(&self) -> Vec<&Model> {
+        let controls = self.agent_controls();
         let query = self.model_picker.as_ref().map(|picker| &picker.query.text);
         let query = query.map_or(String::new(), |query| query.trim().to_lowercase());
+        if query.is_empty() {
+            return controls.listed_models;
+        }
         let is_match = |text: &str| text.to_lowercase().contains(&query);
-        (self.agent_controls().models.into_iter())
+        (controls.models.into_iter())
             .filter(|model| is_match(&model.name) || is_match(&model.slug))
             .collect()
     }
@@ -684,8 +688,9 @@ mod tests {
     }
 
     fn pick_model(new_task: &mut NewTask, slug: &str) {
-        let index = (new_task.model_matches().iter()).position(|model| model.slug == slug);
-        new_task.pick_model(index.unwrap());
+        new_task.open_model_picker();
+        new_task.model_picker.as_mut().unwrap().query.text = slug.to_string();
+        new_task.pick_model(0);
     }
 
     fn pick_effort(new_task: &mut NewTask, id: &str) {
