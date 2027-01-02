@@ -906,7 +906,9 @@ impl BoardView {
         };
 
         let model = if let Some(name) = controls.locked_model {
-            let label = controls.model.map_or(name, |model| model.name.clone());
+            // The claude CLI can read a short name such as `opus` as another version.
+            let model = controls.model.filter(|model| model.slug == name);
+            let label = model.map_or(name, |model| model.name.clone());
             locked_row(MODEL_LABEL, label)
         } else if controls.models.is_empty() {
             div()
