@@ -7,6 +7,7 @@ from golem import ledger, spawn
 from golem.backends import claude_hooks, codex, registry, t3
 from golem.worktrees import git
 
+GIT_FOLDER = ".git"
 CODEX_FOLDER = ".codex"
 HOOKS_FILE = "hooks.json"
 TRUSTED = "trusted"
@@ -41,7 +42,7 @@ def hooks_location(directory: str) -> HooksLocation:
         return HooksLocation(Path(directory), hooks_path)
     git_directory, common_directory, toplevel = result.stdout.splitlines()
     # Codex reads a linked worktree's hooks from the main checkout, which a bare repository lacks.
-    if git_directory == common_directory or Path(common_directory).name != ".git":
+    if git_directory == common_directory or Path(common_directory).name != GIT_FOLDER:
         return HooksLocation(Path(toplevel), hooks_path)
     main_checkout = Path(common_directory).parent
     return HooksLocation(
@@ -51,10 +52,14 @@ def hooks_location(directory: str) -> HooksLocation:
     )
 
 
-def planned_hooks_location(cwd: str, *, is_no_worktree: bool) -> HooksLocation:
+def planned_hooks_location(cwd: str, *, is_no_worktree: bool) -> HooksLocation | None:
+    """Return None when Codex would need to trust the task's new worktree by itself."""
     location = hooks_location(cwd)
-    if is_no_worktree:
+    common_directory = git.git_common_directory(cwd)
+    if is_no_worktree or common_directory is None:
         return location
+    if Path(common_directory).name != GIT_FOLDER:
+        return None
     return replace(location, hooks_path=location.project / CODEX_FOLDER / HOOKS_FILE)
 
 
@@ -157,7 +162,8 @@ def add_hooks(location: HooksLocation) -> None:
             folder.mkdir(exist_ok=True)
     except OSError as error:
         raise CodexHooksError(str(error)) from error
-    claude_hooks.add_hooks(location.hooks_path)
+    if not claude_hooks.add_hooks(location.hooks_path):
+        raise CodexHooksError(f"could not update {hooks_path}")
 
 
 def is_hook_needed(tasks: ledger.Tasks, task_id: str) -> bool:
@@ -194,6 +200,16 @@ def install_hooks(task_id: str) -> None:
         trust_hooks(environment, directory)
     except CodexHooksError as error:
         print_skipped_hooks_warning(str(error))
+
+
+def install_nearest_hooks(task_id: str | None) -> None:
+    """Install the hooks of the task, or of its closest ancestor that needs them."""
+    tasks = ledger.load_tasks()
+    while task_id is not None and task_id in tasks:
+        if is_hook_needed(tasks, task_id):
+            install_hooks(task_id)
+            return
+        task_id = tasks[task_id].get("after")
 
 
 def remove_unneeded_hooks() -> None:

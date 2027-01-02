@@ -87,7 +87,6 @@ def test_hooks_load_in_gated_session_and_leave_when_chain_ends(
     if original_hooks is not None:
         hooks_file(repository).parent.mkdir()
         hooks_file(repository).write_text(json.dumps(original_hooks), encoding="utf-8")
-        support.git_output(repository, "config", "core.excludesFile", "/dev/null")
 
     stop_codex_chain(ledger_path, tmp_path, *(["--no-worktree"] if is_in_place else []))
 
@@ -191,7 +190,6 @@ def test_untrusted_project_is_trusted_only_after_a_yes(
     fake_commands,
     repository,
     ledger_path,
-    tmp_path,
     monkeypatch,
     capsys,
     answer,
@@ -212,7 +210,7 @@ def test_untrusted_project_is_trusted_only_after_a_yes(
 
 
 def test_tracked_hooks_file_is_left_alone(
-    installed_launch_agent, fake_commands, repository, ledger_path, tmp_path, capsys
+    installed_launch_agent, fake_commands, repository, ledger_path, capsys
 ):
     trust_project(repository)
     hooks_file(repository).parent.mkdir()
@@ -230,16 +228,48 @@ def test_tracked_hooks_file_is_left_alone(
 
 
 def test_codex_failure_does_not_fail_the_task(
-    installed_launch_agent, repository, ledger_path, tmp_path, monkeypatch, capsys
+    installed_launch_agent, repository, ledger_path, monkeypatch, capsys
 ):
-    monkeypatch.setattr(
-        codex_hooks.codex, "codex_app_server_responses", lambda *_: cli.sys.exit("unavailable")
-    )
-    write_codex_chain(ledger_path, ledger.STATUS_RUNNING)
+    def fail_request(*_arguments: object) -> None:
+        raise codex_hooks.CodexHooksError("unavailable")
 
-    codex_hooks.install_hooks(support.PARENT_ID)
+    monkeypatch.setattr(codex_hooks, "app_server_result", fail_request)
+
+    support.run_gated_chain(ledger_path, "true", *CODEX_ARGUMENTS)
 
     assert WARNING in capsys.readouterr().err
+    statuses = {task["status"] for task in support.read_tasks(ledger_path).values()}
+    assert statuses == {ledger.STATUS_FINISHED}
+
+
+def test_bare_repository_worktree_warns_without_asking_for_trust(
+    installed_launch_agent, git_repository, tmp_path, monkeypatch, capsys
+):
+    bare_path = tmp_path / "workspace.git"
+    worktree = tmp_path / "bare-worktree"
+    support.git_output(tmp_path, "clone", "-q", "--bare", str(git_repository), str(bare_path))
+    support.git_output(bare_path, "worktree", "add", "-q", "-b", "bare", str(worktree))
+    monkeypatch.chdir(worktree)
+    monkeypatch.setattr(board, "is_terminal", lambda: True)
+    monkeypatch.setattr("builtins.input", lambda _prompt: pytest.fail("asked for trust"))
+
+    assert cli.main(["run", support.PROMPT, *CODEX_ARGUMENTS, "--gate", "true"]) == 0
+
+    assert WARNING in capsys.readouterr().err
+
+
+def test_follow_up_of_ungated_task_adds_hooks_of_its_gated_ancestor(
+    installed_launch_agent, repository, ledger_path
+):
+    trust_project(repository)
+    write_codex_chain(ledger_path, ledger.STATUS_FINISHED)
+    tasks = support.read_tasks(ledger_path)
+    tasks[support.CHILD_ID]["status"] = ledger.STATUS_FINISHED
+    support.write_tasks(ledger_path, tasks)
+
+    assert cli.main(["run", support.GRANDCHILD_PROMPT, "--after", support.CHILD_ID]) == 0
+
+    assert hooks_file(repository).exists()
 
 
 def test_hooks_and_folders_stay_until_every_chain_in_the_repository_ends(repository, ledger_path):

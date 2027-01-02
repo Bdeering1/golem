@@ -225,7 +225,7 @@ def retry_task(task_id: str, *, at_text: str | None) -> int:
     for directory in directories:
         claude_hooks.sync_hooks(directory)
     codex_hooks.remove_unneeded_hooks()
-    codex_hooks.install_hooks(record.get("after", ""))
+    codex_hooks.install_nearest_hooks(record.get("after"))
     return launch_agent.wake_launch_agent_and_report(task_id, when)
 
 
@@ -308,7 +308,7 @@ def schedule_run_task(
             claude_hooks.sync_hooks(
                 ledger.task_directory(ledger.existing_task(ledger.load_tasks(), after))
             )
-            codex_hooks.install_hooks(after)
+            codex_hooks.install_nearest_hooks(after)
             print_dependents(inserted)
             return 0
     when = planned_execution_time(
@@ -327,5 +327,5 @@ def schedule_run_task(
         label=arguments.label,
     )
     if after is not None:
-        codex_hooks.install_hooks(after)
+        codex_hooks.install_nearest_hooks(after)
     return exit_code

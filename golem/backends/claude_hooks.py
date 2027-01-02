@@ -111,11 +111,11 @@ def install_hooks(directory: str) -> None:
         add_hooks(local_settings_path(directory))
 
 
-def add_hooks(path: Path) -> None:
+def add_hooks(path: Path) -> bool:
     settings = read_local_settings(path)
     if settings is None:
         print(f"golem: hooks not installed: {path} is not usable settings", file=sys.stderr)
-        return
+        return False
     hooks = settings.setdefault("hooks", {})
     is_changed = False
     for event in HOOK_EVENT_ARGUMENTS:
@@ -127,13 +127,15 @@ def add_hooks(path: Path) -> None:
         hooks[event] = [*groups_without_golem_entries(groups), current_group]
         is_changed = True
     if not is_changed:
-        return
+        return True
     try:
         path.parent.mkdir(exist_ok=True)
         save_local_settings(path, settings)
         git.exclude_from_status(str(path.parent), f"**/{path.parent.name}/{path.name}")
     except OSError as error:
         print(f"golem: hooks not installed: {error}", file=sys.stderr)
+        return False
+    return True
 
 
 def remove_hooks(directory: str) -> None:

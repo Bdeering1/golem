@@ -231,6 +231,11 @@ def prepare_codex_project(
     location = codex_hooks.planned_hooks_location(
         placement.cwd, is_no_worktree=placement.is_no_worktree
     )
+    if location is None:
+        codex_hooks.print_skipped_hooks_warning(
+            "Codex trusts each worktree of a bare repository separately"
+        )
+        return
     if codex_hooks.is_hooks_file_tracked(location):
         codex_hooks.print_skipped_hooks_warning(codex_hooks.tracked_reason(location))
         return
